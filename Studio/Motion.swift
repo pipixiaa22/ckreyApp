@@ -1,0 +1,306 @@
+import SwiftUI
+
+extension EnvironmentValues {
+    var studioReduceMotion: Bool {
+        #if DEBUG
+            if StudioMotion.testReduced { return true }
+        #endif
+        return accessibilityReduceMotion
+    }
+}
+
+enum StudioMotion {
+    #if DEBUG
+        static let testReduced: Bool = {
+            let env = ProcessInfo.processInfo.environment
+            return env["MANGA_STUDIO_TEST_ROOT"] != nil && env["MANGA_STUDIO_TEST_REDUCED"] == "1"
+        }()
+    #endif
+    static let highlight = Animation.easeOut(duration: 0.12)
+    static let change = Animation.easeOut(duration: 0.17)
+    static let slide = Animation.spring(duration: 0.24, bounce: 0.12)
+    static let release = Animation.spring(duration: 0.28, bounce: 0.38)
+}
+
+extension View {
+    func studioAnimation<V: Equatable>(_ animation: Animation = StudioMotion.highlight, value: V) -> some View {
+        modifier(StudioAnimation(animation: animation, value: value))
+    }
+
+    // Animate just the incoming presentation. Old inspectors and their editable
+    // bindings can go away immediately, even if the user switches again mid-flight.
+    func studioReveal<V: Equatable>(on value: V, x: CGFloat = 0, y: CGFloat = 0, from opacity: Double = 0.35)
+        -> some View
+    {
+        modifier(StudioReveal(value: value, x: x, y: y, opacity: opacity))
+    }
+
+    // Keep the platform bezel, focus ring, role and keyboard equivalents.
+    func studioButtons<S: PrimitiveButtonStyle>(_ style: S) -> some View {
+        buttonStyle(NativeFeedback(base: style))
+    }
+
+    func studioHover(_ style: HoverStyle = .control) -> some View {
+        modifier(HoverPreview(style: style))
+    }
+
+    func studioNavigationFocus(onAccent: Bool = false) -> some View {
+        modifier(NavigationFocus(onAccent: onAccent))
+    }
+}
+
+// A sheet or toolbar can give its first button focus even when it was
+// opened with the mouse. Mark explicit keyboard navigation only.
+private struct NavigationFocus: ViewModifier {
+    let onAccent: Bool
+    @FocusState private var focused: Bool
+    @State private var keyboard = false
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .focusEffectDisabled()
+            .onChange(of: focused) { _, current in
+                let event = NSApp.currentEvent
+                keyboard = current && event?.type == .keyDown && [48, 123, 124, 125, 126].contains(event?.keyCode ?? 0)
+            }
+            .overlay(alignment: .bottom) {
+                if keyboard && focused {
+                    Capsule().fill(onAccent ? Color.white : .accentColor)
+                        .frame(width: 14, height: 2).padding(.bottom, 2)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+enum HoverStyle {
+    case control, prominent, destructive, segment, swatch, none
+    case tile(CGFloat)
+}
+
+// Keep pointer state local. Crossing a grid of shapes must never publish an
+// edit, invalidate the canvas, or take focus away from a text field.
+private struct HoverPreview: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+    #if DEBUG
+        @Environment(\.inspectorTestPointer) private var testPointer
+    #endif
+    let style: HoverStyle
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if case .none = style {
+            content
+        } else {
+            content
+                .overlay {
+                    indicator
+                        .opacity(hovering && enabled ? 1 : 0)
+                        .studioAnimation(StudioMotion.highlight, value: hovering && enabled)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .onHover { hovering = $0 }
+                #if DEBUG
+                    .background {
+                        if let testPointer {
+                            GeometryReader { proxy in
+                                Color.clear.onChange(of: testPointer, initial: true) { _, point in
+                                    hovering = proxy.frame(in: .global).contains(point)
+                                }
+                            }.allowsHitTesting(false)
+                        }
+                    }
+                #endif
+                .onDisappear { hovering = false }
+        }
+    }
+
+    @ViewBuilder private var indicator: some View {
+        switch style {
+        case .tile(let radius):
+            RoundedRectangle(cornerRadius: radius)
+                .fill(Color.accentColor.opacity(0.11))
+                .strokeBorder(Color.accentColor.opacity(0.54), lineWidth: 1)
+        case .segment:
+            RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.16))
+        case .swatch:
+            Circle().strokeBorder(Color.accentColor, lineWidth: 1.5).padding(-3)
+        case .prominent:
+            Capsule().fill(.white.opacity(0.13))
+        case .control, .destructive:
+            let tint = color
+            RoundedRectangle(cornerRadius: 7)
+                .fill(tint.opacity(0.10))
+                .strokeBorder(tint.opacity(0.34), lineWidth: 0.8)
+                .padding(-1)
+        case .none: EmptyView()
+        }
+    }
+
+    private var color: Color {
+        if case .destructive = style { return .red }
+        return .accentColor
+    }
+}
+
+private struct StudioAnimation<Value: Equatable>: ViewModifier {
+    @Environment(\.studioReduceMotion) private var reduced
+    let animation: Animation
+    let value: Value
+
+    func body(content: Content) -> some View {
+        content.animation(reduced ? nil : animation, value: value)
+    }
+}
+
+private struct StudioReveal<Value: Equatable>: ViewModifier {
+    @Environment(\.studioReduceMotion) private var reduced
+    let value: Value
+    let x, y: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        let distance = reduced ? CGSize.zero : CGSize(width: x, height: y)
+        let fade = reduced ? 0 : 1 - opacity
+        content.keyframeAnimator(initialValue: CGFloat.zero, trigger: reduced ? nil : value) { view, phase in
+            view.opacity(1 - fade * phase)
+                .offset(x: distance.width * phase, y: distance.height * phase)
+        } keyframes: { _ in
+            MoveKeyframe(1)
+            CubicKeyframe(0, duration: 0.17, startVelocity: -13, endVelocity: 0)
+        }
+    }
+}
+
+// Custom labels, tiles and swatches have no native pressed bezel.
+struct PressStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.studioReduceMotion) private var reduced
+    var scale: CGFloat = 0.94
+    var hover: HoverStyle = .tile(7)
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = enabled && configuration.isPressed
+        configuration.label
+            .opacity(enabled ? (pressed ? 0.72 : 1) : 0.42)
+            .scaleEffect(pressed && !reduced ? scale : 1)
+            .animation(reduced ? nil : (pressed ? .easeOut(duration: 0.055) : StudioMotion.release), value: pressed)
+            .studioHover(hover)
+    }
+}
+
+private struct NativeFeedback<Base: PrimitiveButtonStyle>: PrimitiveButtonStyle {
+    let base: Base
+    func makeBody(configuration: Configuration) -> some View {
+        FeedbackButton(base: base, configuration: configuration)
+    }
+
+    private struct FeedbackButton: View {
+        let base: Base
+        let configuration: PrimitiveButtonStyleConfiguration
+        @State private var activations = 0
+        @Environment(\.studioReduceMotion) private var reduced
+
+        var body: some View {
+            Button(role: configuration.role) {
+                if !reduced { activations &+= 1 }
+                configuration.trigger()
+            } label: {
+                configuration.label
+            }
+            .buttonStyle(base)
+            .studioHover(configuration.role == .destructive ? .destructive :
+                (base is BorderedProminentButtonStyle ? .prominent : .control))
+            .keyframeAnimator(initialValue: CGFloat(1), trigger: activations) { view, scale in
+                view.scaleEffect(scale)
+            } keyframes: { _ in
+                MoveKeyframe(0.955)
+                SpringKeyframe(1, duration: 0.28, spring: .bouncy(duration: 0.23, extraBounce: 0.08))
+            }
+        }
+    }
+}
+
+// A single, non-interactive highlight travels behind the labels. The active
+// page changes on the click itself, without waiting for the highlight to arrive.
+struct StudioTabs<Value: Hashable>: View {
+    let title: String
+    let options: [Value]
+    @Binding var selection: Value
+    var showsTitle = false
+    var symbol: ((Value) -> String)? = nil
+    var onReselect: ((Value) -> Void)? = nil
+    let label: (Value) -> String
+    @FocusState private var focus: Value?
+    @State private var keyboardFocus = false
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        HStack {
+            if showsTitle { Text(title).frame(minWidth: 44, alignment: .leading) }
+            HStack(spacing: 0) {
+                ForEach(options, id: \.self) { option in
+                    let active = option == selection
+                    Button {
+                        if NSApp.currentEvent?.type != .keyDown { keyboardFocus = false }
+                        if active { onReselect?(option) } else { selection = option }
+                    } label: {
+                        Group {
+                            if let symbol {
+                                Image(systemName: symbol(option)).accessibilityLabel(label(option))
+                            } else {
+                                Text(label(option)).lineLimit(1).minimumScaleFactor(0.8).contentTransition(.identity)
+                            }
+                        }
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(active ? Color.white : Color.primary.opacity(0.84))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .contentShape(Rectangle())
+                        .studioAnimation(value: active)
+                    }
+                    .buttonStyle(PressStyle(scale: 0.93, hover: active ? .prominent : .segment))
+                    .focused($focus, equals: option)
+                    .focusEffectDisabled()
+                    .overlay(alignment: .bottom) {
+                        if keyboardFocus && focus == option {
+                            Capsule().fill(active ? Color.white : .accentColor)
+                                .frame(width: 14, height: 2).padding(.bottom, 2).allowsHitTesting(false)
+                        }
+                    }
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .background {
+                GeometryReader { proxy in
+                    if let index = options.firstIndex(of: selection) {
+                        let width = proxy.size.width / CGFloat(options.count)
+                        RoundedRectangle(cornerRadius: 6).fill(Color.accentColor)
+                            .frame(width: width)
+                            .offset(x: CGFloat(index) * width * (direction == .rightToLeft ? -1 : 1))
+                            .studioAnimation(StudioMotion.slide, value: index)
+                            .studioAnimation(StudioMotion.slide, value: options.count)
+                    }
+                }.allowsHitTesting(false)
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(title)
+            .onChange(of: focus) { _, next in
+                let event = NSApp.currentEvent
+                keyboardFocus = next != nil && event?.type == .keyDown && [48, 123, 124].contains(event?.keyCode ?? 0)
+            }
+            .onMoveCommand { move in
+                guard let focus, let current = options.firstIndex(of: focus), move == .left || move == .right else {
+                    return
+                }
+                let step = (move == .right) == (direction == .leftToRight) ? 1 : -1
+                guard options.indices.contains(current + step) else { return }
+                keyboardFocus = true
+                selection = options[current + step]
+                self.focus = options[current + step]
+            }
+        }
+    }
+}

@@ -1,0 +1,12 @@
+.build/
+DerivedData/
+dist/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+__pycache__/
+.venv/
+*.pyc
+!/.gitignore
+!/*.md
+!/Docs/AGENTS.legacy.md

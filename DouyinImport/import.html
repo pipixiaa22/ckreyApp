@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>漫格 · 图文导入</title>
+<style>
+body{margin:0;background:#f6f7fa;color:#202630;font:16px/1.65 system-ui}
+main{max-width:740px;margin:9vh auto;padding:40px;background:white;border-radius:20px}
+b{color:#126256}h1{font-size:30px;margin:8px 0}p{color:#565e6b}
+button{font:inherit;padding:10px 20px;border:none;border-radius:10px;cursor:pointer;background:#ebeff3;color:inherit}
+button:disabled{opacity:.45;cursor:default}#go{background:#126256;color:white}
+#list{display:flex;gap:12px;overflow:auto;margin:24px 0}
+figure{margin:0;width:125px;flex:none}img{width:125px;height:155px;object-fit:contain;background:#eee;border-radius:8px}
+figcaption{font-size:13px;overflow-wrap:anywhere}output{display:block;margin:18px 0;white-space:pre-line}
+fieldset{border:0;padding:0;margin:24px 0}legend{font-weight:600;margin-bottom:8px}
+label{display:inline-flex;gap:8px;align-items:center;cursor:pointer;padding:10px 14px;border:1px solid #d7dee4;border-radius:10px}
+label:has(:checked){background:#e9f6f2;color:#126256;border-color:#126256}
+input{accent-color:#126256;width:17px;height:17px}small{color:#565e6b}
+</style>
+<main>
+<b>漫格　/　创作者中心</b>
+<h1>导入图文</h1>
+<p>按文件名中的数字排序。点击导入后，图片会上传到所选平台当前登录的账号，新标签页将在后台打开。请自行检查、配乐和发布。</p>
+<fieldset id="targets">
+<legend>选择平台　<small>可多选</small></legend>
+<label><input type="checkbox" value="douyin" checked>抖音 <small>最多 35 张</small></label>
+<label><input type="checkbox" value="kuaishou">快手 <small>最多 31 张</small></label>
+</fieldset>
+<input hidden type="file" multiple accept="image/jpeg,image/png,image/webp" id="files">
+<button id="pick">选择图片</button> <button id="sample">载入 3 张测试图</button>
+<div id="list"></div>
+<button id="go" disabled>后台导入</button>
+<output aria-live="polite" id="status">尚未选择图片</output>
+</main>
+<script src="upload.js"></script>
+<script src="import.js"></script>
+</html>

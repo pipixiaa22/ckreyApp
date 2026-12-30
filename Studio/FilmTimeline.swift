@@ -1,0 +1,249 @@
+import SwiftUI
+
+struct FilmWave: View {
+    let peaks: [Float]
+    var start = 0.0
+    var end = 1.0
+    var tint: Color = .accentColor
+    var body: some View {
+        Canvas { context, size in
+            guard !peaks.isEmpty, size.width > 0 else { return }
+            let count = max(1, Int(min(4000, size.width / 2)))
+            var path = Path()
+            for i in 0..<count {
+                let f = start + Double(i) / Double(count) * (end - start)
+                let position = Int(f * Double(peaks.count)).bounded(0, peaks.count - 1)
+                let peak = max(1, CGFloat(min(1, peaks[position])) * size.height * 0.49)
+                let x = size.width * (CGFloat(i) + 0.5) / CGFloat(count)
+                path.move(to: CGPoint(x: x, y: size.height / 2 - peak))
+                path.addLine(to: CGPoint(x: x, y: size.height / 2 + peak))
+            }
+            context.stroke(path, with: .color(tint), lineWidth: 1.4)
+        }.allowsHitTesting(false)
+    }
+}
+
+struct FilmTimeline: View {
+    @ObservedObject var work: FilmWorkspace
+    @ObservedObject var player: FilmPlayback
+    @State private var zoom: CGFloat = 58
+    @State private var dragHint: String?
+    private func x(_ n: Int) -> CGFloat { CGFloat(n) * zoom / 48000 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Button {
+                            zoom = max(12, zoom / 1.5)
+                        } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                        }
+                        Button {
+                            zoom = min(220, zoom * 1.5)
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                        }
+                    }.buttonStyle(.plain).frame(height: 22)
+                    Text("画面").frame(height: 30)
+                    Text("对白").frame(height: 34)
+                    Text("配乐").frame(height: 30)
+                }.frame(width: 72).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Divider()
+                if let plan = work.plan {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 0) {
+                                ForEach(plan.shots, id: \.scene.id) { shot in
+                                    tracks(shot, plan: plan).frame(width: x(shot.duration), height: 116).id(
+                                        shot.scene.id)
+                                }
+                            }.frame(height: 116)
+                        }
+                        .onChange(of: work.sceneID) { _, id in proxy.scrollTo(id, anchor: .center) }
+                        .onAppear { proxy.scrollTo(work.sceneID, anchor: .center) }
+                    }
+                } else {
+                    Spacer()
+                }
+            }.frame(height: 124)
+        }.background(.bar)
+            .overlay(alignment: .top) {
+                if let dragHint { Text(dragHint).font(.callout).padding(6).background(.regularMaterial, in: Capsule()) }
+            }
+    }
+
+    private func tracks(_ shot: FilmPlan.Shot, plan: FilmPlan) -> some View {
+        let width = x(shot.duration)
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(FilmClock.time(shot.start)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .lineLimit(1).padding(.leading, 4).frame(width: width, height: 22, alignment: .leading)
+                    .background(.secondary.opacity(0.035))
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0).onChanged { value in
+                            player.seek(shot.start + FilmClock.samples(value.location.x / zoom))
+                        })
+                HStack(spacing: 0) {
+                    HStack(spacing: 3) {
+                        handle(shot, start: true)
+                        Text("\(shot.number) · \(shot.page.title)").font(.caption.weight(.medium)).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        handle(shot, start: false)
+                    }
+                    .frame(width: max(1, x(shot.end - shot.start)), height: 28)
+                    .background(
+                        Color.blue.opacity(work.sceneID == shot.scene.id ? 0.24 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .contentShape(Rectangle()).onTapGesture { work.selectScene(shot.scene.id) }
+                    .draggable("shot:" + shot.scene.id.uuidString)
+                    .dropDestination(for: String.self) { values, _ in
+                        guard let input = values.first else { return false }
+                        if input.hasPrefix("shot:"), let id = UUID(uuidString: String(input.dropFirst(5))) {
+                            work.moveScene(id, to: shot.scene.id)
+                        } else if let id = UUID(uuidString: input) {
+                            work.rehome(id, to: shot.scene.id)
+                        } else {
+                            return false
+                        }
+                        return true
+                    }
+                    if shot.transitionDuration > 0 {
+                        Button {
+                            work.selectScene(shot.scene.id)
+                            work.panel = .scene
+                        } label: {
+                            Image(
+                                systemName: shot.scene.transition == .black
+                                    ? "circle.lefthalf.filled" : "rectangle.on.rectangle"
+                            )
+                            .font(.caption2).frame(width: x(shot.transitionDuration), height: 28)
+                            .background(.secondary.opacity(0.2))
+                        }.buttonStyle(.plain).help("调整转场")
+                    }
+                }.frame(height: 30)
+                ZStack(alignment: .leading) {
+                    Color.clear
+                    ForEach(shot.lines, id: \.cue.id) { line in
+                        voice(line).offset(x: x(line.start - shot.start))
+                    }
+                }.frame(width: width, height: 34)
+                music(shot, plan: plan).frame(width: width, height: 30)
+            }
+            if player.head >= shot.start && player.head < shot.next {
+                Rectangle().fill(Color.red).frame(width: 1.5, height: 116)
+                    .offset(x: x(player.head - shot.start)).allowsHitTesting(false)
+            }
+        }.clipped()
+    }
+
+    private func handle(_ shot: FilmPlan.Shot, start: Bool) -> some View {
+        let empty = shot.lines.isEmpty
+        let original = empty ? shot.scene.emptyDuration : start ? shot.scene.lead : shot.scene.tail
+        func changed(_ value: DragGesture.Value) -> Int {
+            let d = FilmClock.samples(value.translation.width / zoom)
+            return (original + (start ? -d : d)).bounded(empty ? 1600 : 0, FilmClock.rate * 60)
+        }
+        return RoundedRectangle(cornerRadius: 2).fill(Color.blue.opacity(0.7)).frame(width: 4, height: 15)
+            .padding(.horizontal, 3).contentShape(Rectangle()).help(start ? "拖动调页首原画" : "拖动调页尾停留")
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 2).onChanged { value in
+                    dragHint = (empty ? "停留 " : start ? "页首 " : "页尾 ") + FilmClock.time(changed(value))
+                }.onEnded { value in
+                    dragHint = nil
+                    work.selectScene(shot.scene.id)
+                    work.editScene("调整镜头停留") { scene in
+                        if empty {
+                            scene.emptyDuration = changed(value)
+                        } else if start {
+                            scene.lead = changed(value)
+                        } else {
+                            scene.tail = changed(value)
+                        }
+                    }
+                })
+    }
+
+    private func voice(_ line: FilmPlan.Line) -> some View {
+        let cue = line.cue
+        let tint = FilmStyle.tint(work.draft, cue)
+        return HStack(spacing: 0) {
+            Rectangle().fill(tint).frame(width: 5).contentShape(Rectangle())
+                .help("拖动改变句前停顿")
+                .highPriorityGesture(
+                    DragGesture().onChanged { value in
+                        dragHint =
+                            "停顿 "
+                            + FilmClock.time(max(0, line.pause + FilmClock.samples(value.translation.width / zoom)))
+                    }.onEnded { value in
+                        dragHint = nil
+                        if cue.continuous == nil {
+                            work.editCue(cue.id, "拖动句前停顿") {
+                                $0.gap = (line.pause + FilmClock.samples(value.translation.width / zoom)).bounded(
+                                    0, 480000)
+                            }
+                        } else {
+                            work.message = "连续录音保留原有停顿，请先解除关联。"
+                        }
+                    })
+            ZStack {
+                if let take = cue.active {
+                    HStack(spacing: 0) {
+                        ForEach(take.clips) { clip in
+                            let len = Double(clip.source.length)
+                            FilmWave(
+                                peaks: work.waveforms[clip.source.ref] ?? [], start: Double(clip.lower) / len,
+                                end: Double(clip.upper) / len, tint: tint.opacity(0.6)
+                            )
+                            .frame(width: max(1, x(clip.length) - 5 / CGFloat(take.clips.count)))
+                        }
+                    }
+                } else {
+                    Text(cue.text).lineLimit(1).font(.caption2)
+                }
+            }.frame(maxWidth: .infinity)
+        }
+        .frame(width: max(1, x(line.end - line.start) - 1), height: 29)
+        .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(work.cueID == cue.id ? tint : .clear))
+        .clipped().contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            work.selectCue(cue.id)
+            work.panel = .sync
+        }
+        .onTapGesture { work.selectCue(cue.id) }
+        .help(cue.text + " · 双击校准或裁剪录音")
+    }
+
+    private func music(_ shot: FilmPlan.Shot, plan: FilmPlan) -> some View {
+        ZStack(alignment: .leading) {
+            Color.secondary.opacity(0.04)
+            if let track = plan.music {
+                let end = track.loop ? plan.duration : min(plan.duration, track.start + track.clip.length)
+                let first = max(shot.start, track.start)
+                let last = min(shot.next, end)
+                if first < last {
+                    let length = Double(track.clip.source.length)
+                    let offset = track.clip.lower + (first - track.start) % track.clip.length
+                    FilmWave(
+                        peaks: work.waveforms[track.clip.source.ref] ?? [], start: Double(offset) / length,
+                        end: Double(min(track.clip.upper, offset + last - first)) / length, tint: .teal
+                    )
+                    .frame(width: x(last - first), height: 26).background(.teal.opacity(0.14))
+                    .offset(x: x(first - shot.start))
+                }
+            } else {
+                Text("＋ 添加音乐").font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 6)
+            }
+        }
+        .contentShape(Rectangle()).onTapGesture { work.panel = .music }
+        .dropDestination(for: URL.self) { urls, _ in
+            work.ingest(urls, into: .music)
+            return true
+        }
+    }
+}

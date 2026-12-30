@@ -1,0 +1,522 @@
+import AppKit
+import SwiftUI
+
+struct CanvasHost: NSViewRepresentable {
+    @ObservedObject var studio: Studio
+    func makeNSView(context: Context) -> StudioCanvas {
+        let view = StudioCanvas(studio)
+        studio.canvas = view
+        return view
+    }
+    func updateNSView(_ view: StudioCanvas, context: Context) { view.sync() }
+}
+
+// Keep selection changes off the artwork's backing store. The overlay is
+// transparent to input and sits below the native inline text editor.
+private final class CanvasGuides: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let canvas = superview as? StudioCanvas, let c = NSGraphicsContext.current?.cgContext else { return }
+        c.setLineWidth(1)
+        c.setLineJoin(.round)
+        canvas.guide(c)
+    }
+}
+
+@MainActor final class StudioCanvas: NSView {
+    unowned let studio: Studio
+    private let guides = CanvasGuides()
+    private var bubblePreview: BubblePreview?
+    private var previewDeclined = false
+    private(set) var drewInteractiveFrame = false
+    #if DEBUG
+        private(set) var artworkDraws = 0
+    #endif
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    var scale: CGFloat = 1
+    var shift = CGPoint.zero {
+        didSet {
+            if shift != oldValue {
+                finishBubblePreview()
+                redrawGuides()
+            }
+        }
+    }
+    var fitting = true
+    var holdingSpace = false
+    var spaceDragged = false
+    var trackpadTurn = false
+    var lastDragPoint: CGPoint?
+    var turnDelta: CGFloat = 0
+    var snapTargets: SnapTargets?
+    var snapGuides = [SnapGuide]() { didSet { if oldValue != snapGuides { redrawGuides() } } }
+    var drag: Drag? {
+        didSet {
+            if drag == nil {
+                trackpadTurn = false
+                lastDragPoint = nil
+                turnDelta = 0
+                snapTargets = nil
+                snapGuides = []
+                redrawGuides()
+            }
+        }
+    }
+    var marquee: CGRect? { didSet { redrawGuides() } }
+    private var previousIDs = [UUID]()
+    var down = CGPoint.zero
+    var initialShift = CGPoint.zero
+    var original = Artwork()
+    var dropPanel: Int? { didSet { if dropPanel != oldValue { redrawGuides() } } }
+    var cachedBackground: CGImage?
+    var cachedZoom: CGFloat = 0
+    var cachedDocument = Artwork()
+    var previousTarget: Selection = .none
+    var previousCompare: Selection = .none
+    var textView: StudioTextView?
+    var textLayer: UUID? { didSet { if textLayer != oldValue { redrawGuides() } } }
+    var textLobe = 0
+    private var previousTail = 0
+    var lastSize = CGSize.zero
+    var hoverHandle: DividerGeometry.Handle? { didSet { if hoverHandle != oldValue { redrawGuides() } } }
+    var hoverLayer: UUID? { didSet { if hoverLayer != oldValue { redrawGuides() } } }
+    var hoverBounds: [CGRect]?
+    var tracking: NSTrackingArea?
+    enum Drag {
+        case marquee(Selection, [UUID])
+        case pan
+        case turn(UUID)
+        case seam(PanelSeam)
+        case move(UUID)
+        case resize(UUID, Int)
+        case tail(UUID, Int)
+        case curve(UUID, Int, Int)
+        case focus(UUID)
+        case panel(Int)
+        case inset(UUID)
+        case split(DividerGeometry.Handle)
+    }
+    init(_ studio: Studio) {
+        self.studio = studio
+        super.init(frame: .zero)
+        clipsToBounds = true
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        guides.frame = bounds
+        guides.autoresizingMask = [.width, .height]
+        guides.wantsLayer = true
+        guides.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        guides.setAccessibilityElement(false)
+        addSubview(guides)
+        registerForDraggedTypes([.fileURL])
+        setAccessibilityLabel("漫画画布")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            fit()
+            focus()
+        }
+    }
+    override func updateTrackingAreas() {
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self
+        )
+        addTrackingArea(area)
+        tracking = area
+        super.updateTrackingAreas()
+    }
+    func focus() { window?.makeFirstResponder(self) }
+    func redrawGuides() { guides.needsDisplay = true }
+    var origin: CGPoint { bounds.center + shift - studio.doc.rect.center * scale }
+    func screen(_ pt: CGPoint) -> CGPoint { origin + pt * scale }
+    func world(_ pt: CGPoint) -> CGPoint { (pt - origin) * (1 / scale) }
+    func screen(_ box: CGRect) -> CGRect { .init(origin: screen(box.origin), size: box.size.scaled(scale)) }
+    func location(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+    var artwork: CGRect { screen(studio.doc.rect) }
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        if size != lastSize {
+            finishBubblePreview()
+            lastSize = size
+            redrawGuides()
+            if fitting { fit() } else { needsDisplay = true }
+        }
+    }
+    func fittedScale(_ rect: CGRect, widthOnly: Bool = false) -> CGFloat {
+        let available = CGSize(width: max(10, bounds.width - 76), height: max(10, bounds.height - 70))
+        return (widthOnly ? available.width / rect.width : rect.size.fit(available)).bounded(0.002, 16)
+    }
+    func fit(widthOnly: Bool = false) {
+        guard bounds.width > 2, bounds.height > 2 else { return }
+        let new = fittedScale(studio.doc.rect, widthOnly: widthOnly)
+        fitting = !widthOnly
+        shift = .zero
+        setZoom(new, around: nil, manual: false)
+    }
+    func setZoom(_ newScale: CGFloat, around point: CGPoint? = nil, manual: Bool = true) {
+        hoverLayer = nil
+        let old = scale
+        scale = newScale.bounded(0.002, 16)
+        if let pt = point {
+            let anchor = pt - bounds.center
+            shift = anchor - (anchor - shift) * (scale / old)
+        }
+        if manual { fitting = false }
+        if scale != old {
+            finishBubblePreview()
+            cachedBackground = nil
+            redrawGuides()
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.studio.zoom != self.scale else { return }
+            self.studio.zoom = self.scale
+        }
+        needsDisplay = true
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        finishBubblePreview()
+        cachedBackground = nil
+        needsDisplay = true
+    }
+
+    private func finishBubblePreview() {
+        guard let preview = bubblePreview else { return }
+        preview.removeFromSuperview()
+        bubblePreview = nil
+        needsDisplay = true
+        redrawGuides()
+    }
+
+    private func updateBubblePreview(_ doc: Artwork) -> Bool {
+        guard studio.previewingBubble, !previewDeclined, case .layer(let id) = studio.selection,
+            textView == nil, studio.compare == .none, !studio.loadingPage, doc.videos.isEmpty,
+            let index = doc.layers.firstIndex(where: { $0.id == id }),
+            doc.layers[index].kind == .bubble, doc.layers[index].pose.visible
+        else { return false }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if bubblePreview == nil {
+            guard let preview = BubblePreview(canvas: self, index: index) else { return false }
+            addSubview(preview, positioned: .below, relativeTo: guides)
+            bubblePreview = preview
+            needsDisplay = true
+        }
+        guard let preview = bubblePreview, preview.id == id, preview.index == index else { return false }
+        return preview.update(doc.layers[index], studio: studio)
+    }
+
+    func sync() {
+        let d = studio.doc
+        let baseChanged =
+            cachedDocument.base != d.base || cachedDocument.dual != d.dual || cachedDocument.meme != d.meme
+            || cachedDocument.page != d.page || previousCompare != studio.compare || cachedDocument.rect != d.rect
+        if baseChanged { cachedBackground = nil }
+        let layersChanged = d.layers != cachedDocument.layers
+        if layersChanged { hoverBounds = nil }
+        if layersChanged || baseChanged || studio.tool != .select { hoverLayer = nil }
+        if previousTail != studio.activeTail {
+            previousTail = studio.activeTail
+            redrawGuides()
+        }
+        if baseChanged || layersChanged || previousTarget != studio.selection || previousIDs != studio.selectedIDs {
+            previousIDs = studio.selectedIDs
+            redrawGuides()
+        }
+        if !studio.previewingBubble {
+            previewDeclined = false
+            finishBubblePreview()
+        }
+        if baseChanged || d.layers.count != cachedDocument.layers.count {
+            finishBubblePreview()
+            needsDisplay = true
+        } else if layersChanged && !updateBubblePreview(d) {
+            // If the cache would exceed the budget, don't try to allocate
+            // another foreground bitmap on every subsequent mouse event.
+            previewDeclined = studio.previewingBubble
+            finishBubblePreview()
+            for (old, new) in zip(cachedDocument.layers, d.layers) where old != new {
+                let dirty = screen(old.visualBounds.union(new.visualBounds)).padded(43)
+                setNeedsDisplay(dirty)
+            }
+        }
+        previousTarget = studio.selection
+        previousCompare = studio.compare
+        cachedDocument = d
+        textView?.updateInlineFrame()
+    }
+    func updateFrame() {
+        if studio.doc.base?.media.video != nil || studio.doc.dual?.right?.media.video != nil { cachedBackground = nil }
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let c = NSGraphicsContext.current?.cgContext, bounds.width > 0 else { return }
+        #if DEBUG
+            artworkDraws += 1
+        #endif
+        drewInteractiveFrame = studio.inGesture
+        c.clip(to: bounds)
+        var doc = studio.doc
+        if let editor = textView, editor.hasMarkedText(), let preview = editor.inlineElement { doc.replace(preview) }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        c.fill(bounds.intersection(dirtyRect), color: (dark ? "#ff1c1d20" : "#ffe7e8ec").ink)
+        let page = artwork
+        c.saved {
+            c.setShadow(
+                offset: CGSize(width: 0, height: 3), blur: 12, color: NSColor.black.withAlphaComponent(0.18).cgColor)
+            c.fill(page, color: NSColor.white.cgColor)
+        }
+        let retina = window?.backingScaleFactor ?? 2
+        let edge = Int((page.size.long * retina).bounded(512, 4096))
+        let renderer = Renderer(
+            doc: doc, sources: studio.loadingPreview ?? studio.sources, frames: studio.player.frames,
+            compare: studio.compare,
+            editing: textView?.inlineLayout == true ? nil : textLayer, lobe: textLobe, previewEdge: edge,
+            interactive: studio.inGesture, scale: scale * retina)
+        c.saved {
+            c.clip(to: page)
+            c.setLineCap(.round)
+            c.setLineJoin(.round)
+            c.interpolationQuality = studio.inGesture ? .medium : .high
+            let cacheable =
+                !(doc.base?.media.video != nil || doc.dual?.right?.media.video != nil) && !studio.inGesture
+                && page.size.long * retina < 5400
+            if cacheable && (cachedBackground == nil || cachedZoom != scale * retina) {
+                let factor = scale * retina
+                cachedBackground = nil
+                if studio.compare == .none, !studio.loadingPage,
+                    let request = CanvasBackground(studio.currentPage, scale: factor),
+                    let ref = request.base.ref, let version = studio.sources.values[ref]?.version {
+                    cachedBackground = studio.library.assets.decoded.background(request, version: version)
+                }
+                if cachedBackground == nil { cachedBackground = try? renderer.backgroundImage() }
+                cachedZoom = factor
+            }
+            c.translateBy(x: origin.x, y: origin.y)
+            c.scaleBy(x: scale, y: scale)
+            if let cachedBackground, cachedZoom == scale * retina {
+                c.picture(cachedBackground, in: doc.rect)
+            } else {
+                renderer.drawBackground(c)
+            }
+            for (index, e) in doc.layers.prefix(bubblePreview?.index ?? doc.layers.count).enumerated()
+            where e.pose.visible && screen(e.visualBounds).intersects(dirtyRect) {
+                renderer.drawLayer(e, index, c)
+            }
+        }
+    }
+    var tint: CGColor { NSColor.controlAccentColor.cgColor }
+    func guide(_ c: CGContext) {
+        defer { drawGestureGuides(c) }
+        let doc = studio.doc
+        if let p = doc.page {
+            for (i, panel) in p.panels.enumerated() {
+                let r = screen(panel.rect)
+                if panel.image == nil {
+                    let center = r.center
+                    let diameter = min(34, r.size.short * 0.25)
+                    c.paint(.circle(center, diameter / 2), fill: p.style.placeholder_color.ink.copy(alpha: 0.12))
+                    c.setStrokeColor(p.style.placeholder_color.ink)
+                    c.setLineWidth(1.6)
+                    let k = diameter * 0.19
+                    c.strokeLineSegments(between: [
+                        center - CGPoint(x: k, y: 0), center + CGPoint(x: k, y: 0),
+                        center - CGPoint(x: 0, y: k), center + CGPoint(x: 0, y: k),
+                    ])
+                    if r.width > 118 && r.height > 92 {
+                        Lettering.label(
+                            "双击或拖入图片",
+                            in: CGRect(center: center + CGPoint(x: 0, y: 33), size: CGSize(width: 125, height: 24)),
+                            size: 12, color: p.style.placeholder_color, context: c)
+                    }
+                }
+                if p.layout.show_numbers && p.manga {
+                    let circle = CGPoint(
+                        x: p.layout.reading_direction == "Right to left" ? r.maxX - 20 : r.minX + 20, y: r.minY + 20)
+                    c.paint(.circle(circle, 12), fill: "#bb111111".ink)
+                    Lettering.label(
+                        "\(i+1)", in: CGRect(center: circle, size: CGSize(width: 22, height: 22)), size: 12,
+                        color: "#ffffff", context: c)
+                }
+                if studio.selection == .panel(i) || dropPanel == i {
+                    var t = CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: scale, y: scale)
+                    if let path = p.path(i).copy(using: &t) {
+                        c.paint(path, fill: dropPanel == i ? tint.copy(alpha: 0.18) : nil, stroke: tint, width: 2)
+                    }
+                }
+            }
+        }
+        if doc.dual != nil && doc.dual?.right == nil {
+            Lettering.label("双击添加右侧素材", in: screen(doc.rightRect), size: 15, color: "#ffffff", context: c)
+        }
+        if let id = hoverLayer, studio.selection != .layer(id), studio.tool == .select, textLayer == nil,
+            let e = doc.element(.layer(id)), e.pose.visible, e.kind != .lines {
+            var transform = e.pose.transform.concatenating(
+                CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: scale, y: scale))
+            let outline: CGPath
+            if case .bubble(let b) = e.content, b.tailed {
+                outline = BalloonPaths.shared.outline(b)
+            } else {
+                outline = CGPath(rect: e.localRect, transform: nil)
+            }
+            if let path = outline.copy(using: &transform) {
+                c.saved {
+                    c.clip(to: artwork)
+                    c.setLineDash(phase: 0, lengths: [4, 3])
+                    c.paint(path, fill: tint.copy(alpha: 0.07), stroke: tint.copy(alpha: 0.84), width: 1.4)
+                }
+            }
+        }
+        if let marquee {
+            let path = CGPath(rect: screen(marquee), transform: nil)
+            c.paint(path, fill: tint.copy(alpha: 0.10), stroke: tint, width: 1.2)
+        }
+        if !studio.canEditOne, textLayer == nil {
+            let ids = Set(studio.selectedIDs)
+            var bounds = CGRect.null
+            for item in doc.layers where ids.contains(item.id) && item.pose.visible {
+                let box = screen(item.bounds)
+                bounds = bounds.union(box)
+                let color = doc.isLocked(item.id) ? NSColor.secondaryLabelColor.cgColor : tint
+                c.paint(CGPath(rect: box, transform: nil), stroke: color.copy(alpha: 0.72), width: 1)
+            }
+            if !bounds.isNull && ids.count > 1 {
+                c.saved {
+                    c.setLineDash(phase: 0, lengths: [5, 3])
+                    c.paint(CGPath(rect: bounds.padded(4), transform: nil), stroke: tint, width: 1.5)
+                }
+            }
+        } else if let e = studio.current, e.pose.visible, textLayer == nil {
+            let points = handles(e)
+            if e.kind != .lines {
+                let outline = CGMutablePath()
+                outline.addLines(between: [points[0], points[2], points[4], points[6]])
+                outline.closeSubpath()
+                c.paint(outline, stroke: tint, width: 1.3)
+                if e.kind != .lines {
+                    for pt in points {
+                        let r = CGRect(center: pt, size: CGSize(width: 8, height: 8))
+                        c.paint(
+                            CGPath(roundedRect: r, cornerWidth: 2, cornerHeight: 2, transform: nil),
+                            fill: NSColor.white.cgColor, stroke: tint, width: 1.3)
+                    }
+                }
+                if e.kind == .bubble, e.bubble.tailVisible {
+                    if let curve = e.bubble.bezier(at: studio.activeTail) {
+                        let points = [curve.root, curve.first, curve.tip, curve.second].map {
+                            screen($0.applying(e.pose.transform))
+                        }
+                        c.saved {
+                            c.setLineDash(phase: 0, lengths: [4, 3])
+                            c.setStrokeColor(NSColor.systemBlue.cgColor)
+                            c.setLineWidth(1.25)
+                            c.strokeLineSegments(between: points)
+                        }
+                        knob(points[1], c, color: .systemBlue)
+                        knob(points[3], c, color: .systemBlue)
+                    }
+                    for tip in e.bubble.tips.prefix(e.bubble.tail_count) {
+                        knob(screen(tip.applying(e.pose.transform)), c, color: .systemOrange)
+                    }
+                }
+            } else {
+                knob(screen(e.lines.focus.applying(e.pose.transform)), c, color: .systemOrange)
+            }
+        }
+        if let p = doc.page, p.split, studio.tool == .select, textLayer == nil, showDivider {
+            let d = p.divider
+            let a = screen(d.left)
+            let b = screen(d.right)
+            let mid = screen(d.mid)
+            var moving = false
+            if case .split = drag { moving = true }
+            if moving || hoverHandle != nil {
+                c.setStrokeColor(tint)
+                c.setLineWidth(2)
+                c.strokeLineSegments(between: [a, b])
+            }
+            knob(a, c, color: .controlAccentColor)
+            knob(b, c, color: .controlAccentColor)
+            c.saved {
+                c.translateBy(x: mid.x, y: mid.y)
+                c.rotate(by: d.angle * .pi / 180)
+                let r = CGRect(x: -17, y: -9, width: 34, height: 18)
+                c.paint(
+                    CGPath(roundedRect: r, cornerWidth: 9, cornerHeight: 9, transform: nil),
+                    fill: NSColor.white.cgColor, stroke: tint, width: 1.5)
+                c.setStrokeColor(tint)
+                c.setLineWidth(1.5)
+                for y: CGFloat in [-2, 2] {
+                    c.strokeLineSegments(between: [CGPoint(x: -7, y: y), CGPoint(x: 7, y: y)])
+                }
+            }
+            if moving {
+                let box = CGRect(
+                    center: mid + CGPoint(x: 0, y: mid.y > 64 ? -40 : 40), size: CGSize(width: 200, height: 29))
+                c.paint(
+                    CGPath(roundedRect: box, cornerWidth: 8, cornerHeight: 8, transform: nil), fill: "#dd191a1c".ink)
+                let s = String(format: "上 %.1f%%  下 %.1f%%   %+.1f°", 100 * d.ratio, 100 * (1 - d.ratio), d.angle)
+                Lettering.label(s, in: box, size: 12, color: "#ffffff", context: c)
+            }
+        }
+    }
+    var showDivider: Bool {
+        guard let page = studio.doc.page, page.split else { return false }
+        if case .layer = studio.selection, let item = studio.current, item.kind != .lines,
+            item.bounds.padded(16 / scale).contains(page.divider.mid)
+        {
+            return false
+        }
+        return true
+    }
+    func knob(_ point: CGPoint, _ c: CGContext, color: NSColor) {
+        c.paint(.circle(point, 7), fill: NSColor.white.cgColor, stroke: color.cgColor, width: 1.3)
+        c.paint(.circle(point, 3.5), fill: color.cgColor)
+    }
+    func handles(_ e: Element) -> [CGPoint] {
+        let l = e.localRect
+        return [
+            l.origin, CGPoint(x: l.midX, y: l.minY), CGPoint(x: l.maxX, y: l.minY), CGPoint(x: l.maxX, y: l.midY),
+            CGPoint(x: l.maxX, y: l.maxY), CGPoint(x: l.midX, y: l.maxY), CGPoint(x: l.minX, y: l.maxY),
+            CGPoint(x: l.minX, y: l.midY),
+        ]
+        .map { screen($0.applying(e.pose.transform)) }
+    }
+}
+
+extension Element {
+    var hitBounds: CGRect {
+        guard case .bubble(let b) = content, b.tailVisible else { return bounds }
+        return bounds.union(
+            BalloonPaths.shared.outline(b).boundingBoxOfPath.padded(b.border_width / 2).applying(pose.transform))
+    }
+    var visualBounds: CGRect {
+        guard case .bubble(let b) = content else { return bounds.padded(4) }
+        var r = b.rect.padded(b.rect.size.short * 0.65 + b.border_width + b.text_outline_width)
+        if b.tailVisible {
+            for t in b.tips {
+                r = r.union(CGRect(origin: t, size: CGSize(width: 1, height: 1)).padded(CGFloat(b.tail_width)))
+            }
+        }
+        if b.tailVisible && b.tail_shape == "bezier" {
+            r = r.union(BalloonPaths.shared.outline(b).boundingBoxOfPath.padded(b.border_width + 3))
+        }
+        if b.usesNewLayout {
+            for lobe in b.textBoxes.indices where !b.string(lobe).isEmpty {
+                let ink = Lettering.composed(b, lobe: lobe).ink
+                if !ink.isNull { r = r.union(ink.padded(3)) }
+            }
+        }
+        if b.shadow.enabled {
+            r = r.padded(CGFloat(b.shadow.blur) + abs(CGFloat(b.shadow.offset_x)) + abs(CGFloat(b.shadow.offset_y)))
+        }
+        return r.applying(pose.transform)
+    }
+}

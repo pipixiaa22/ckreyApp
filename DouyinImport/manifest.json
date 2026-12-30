@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "漫格 · 图文与视频导入",
+  "version": "0.3.0",
+  "description": "接收漫格导出的图片或视频，导入抖音、快手创作者中心。不会自动发布。",
+  "message_serialization": "structured_clone",
+  "permissions": ["scripting", "nativeMessaging", "alarms"],
+  "host_permissions": ["https://creator.douyin.com/*", "https://cp.kuaishou.com/*"],
+  "action": {"default_title": "打开漫格图文导入"},
+  "background": {"service_worker": "open.js"},
+  "content_scripts": [{
+    "matches": [
+      "https://creator.douyin.com/creator-micro/content/upload*",
+      "https://cp.kuaishou.com/article/publish/video*"
+    ],
+    "js": ["video-input.js", "handoff.js"],
+    "run_at": "document_start"
+  }]
+}

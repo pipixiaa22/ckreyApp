@@ -1,0 +1,799 @@
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum OutputFormat: String, CaseIterable, Identifiable {
+    case png = "PNG"
+    case jpeg = "JPEG"
+    case webp = "WebP"
+    case movie = "MP4"
+    var id: String { rawValue }
+    var ext: String {
+        switch self {
+        case .png: "png"
+        case .jpeg: "jpg"
+        case .webp: "webp"
+        case .movie: "mp4"
+        }
+    }
+    var type: UTType {
+        switch self {
+        case .png: .png
+        case .jpeg: .jpeg
+        case .webp: .webP
+        case .movie: .mpeg4Movie
+        }
+    }
+}
+
+struct FrameDesign: Equatable {
+    static let names = ["无", "细边", "粗边", "内线", "双线", "相纸"]
+    var style = 0
+    var color = "#ffffffff", accent = "#ff000000", twoTone = false
+    var caption = "", top = false, face = "Inter", fontSize = 10, captionColor = "#ff111111", autoColor = true
+    var keepSize = false
+    var factor: CGFloat = 1
+    var active: Bool { style != 0 || !caption.isEmpty }
+    func geometry(_ source: CGSize) -> FrameGeometry {
+        let short = source.short
+        let border = (short * [0, 0.012, 0.045, 0.045, 0.055, 0.04][style]).rounded()
+        let inset = (short * [0, 0, 0, 0.008, 0.016, 0][style]).rounded()
+        let font = max(8, (short * CGFloat(fontSize) / 300).rounded())
+        let band = caption.isEmpty ? 0 : (font * 2.1).rounded()
+        let extra = style == 5 ? (short * 0.075).rounded() : 0
+        var y = border + (top ? band : 0)
+        let bottom = border + extra + (top ? 0 : band)
+        var outer = CGSize(width: source.width + 2 * border, height: source.height + y + bottom)
+        var size = source
+        if keepSize {
+            outer = source
+            let available = CGSize(width: max(1, outer.width - 2 * border), height: max(1, outer.height - y - bottom))
+            size = source.scaled(source.fit(available))
+            y += (available.height - size.height) / 2
+        }
+        let content = CGRect(x: (outer.width - size.width) / 2, y: y, width: size.width, height: size.height)
+        let text = CGRect(
+            x: content.minX, y: top ? 0 : content.maxY, width: content.width,
+            height: top ? y : outer.height - content.maxY)
+        return .init(size: outer, content: content, caption: text, border: border, inset: inset, font: font)
+    }
+    func outputSize(_ size: CGSize) -> CGSize {
+        let box = geometry(size).size.scaled(factor)
+        return CGSize(width: max(1, box.width.rounded()), height: max(1, box.height.rounded()))
+    }
+    func render(_ renderer: Renderer, maxEdge: CGFloat? = nil) throws -> CGImage {
+        let doc = renderer.doc
+        var output = outputSize(doc.rect.size)
+        if let maxEdge { output = output.scaled(min(1, maxEdge / output.long)) }
+        return try Raster.make(output) { c in
+            drawPage(renderer, in: c, size: CGSize(width: c.width, height: c.height), preview: maxEdge != nil)
+        }
+    }
+
+    func drawPage(_ renderer: Renderer, in c: CGContext, size: CGSize, preview: Bool) {
+        let doc = renderer.doc
+        let geo = geometry(doc.rect.size)
+        let scale = size.width / geo.size.width
+        c.scaleBy(x: scale, y: size.height / geo.size.height)
+        draw(geo, c) {
+            var r = renderer
+            r.scale = scale * geo.content.width / doc.rect.width
+            if preview { r.previewEdge = 1200 }
+            c.scaleBy(x: geo.content.width / doc.rect.width, y: geo.content.height / doc.rect.height)
+            c.translateBy(x: -doc.rect.minX, y: -doc.rect.minY)
+            r.draw(c)
+        }
+    }
+    func imageData(_ renderer: Renderer, format: OutputFormat, quality: CGFloat) throws -> Data {
+        try renderer.sources.requireOriginals(for: renderer.doc)
+        let image = try render(renderer)
+        return try format == .webp ? WebP.encode(image) : image.encoded(format.type, quality: quality)
+    }
+    func draw(_ geo: FrameGeometry, _ c: CGContext, body: () -> Void) {
+        if active {
+            let bounds = CGRect(origin: .zero, size: geo.size)
+            c.fill(bounds, color: color.ink)
+            if geo.inset > 0 {
+                c.fill(geo.content.padded(geo.inset), color: (twoTone ? accent : color).ink)
+            } else if twoTone && geo.border > 0 {
+                c.paint(CGPath(rect: bounds, transform: nil), stroke: accent.ink, width: geo.border)
+            }
+        }
+        c.saved {
+            c.clip(to: geo.content)
+            c.translateBy(x: geo.content.minX, y: geo.content.minY)
+            body()
+        }
+        if !caption.isEmpty {
+            let bg = NSColor(argb: color)
+            let luma = 0.299 * bg.redComponent + 0.587 * bg.greenComponent + 0.114 * bg.blueComponent
+            let fg = autoColor ? (luma > 0.55 ? "#ff111111" : "#fff2f2f2") : captionColor
+            Lettering.label(caption, in: geo.caption, size: geo.font, color: fg, family: face, context: c)
+        }
+    }
+}
+struct FrameGeometry {
+    var size: CGSize, content: CGRect, caption: CGRect
+    var border: CGFloat, inset: CGFloat, font: CGFloat
+}
+
+struct ExportSheet: View {
+    @ObservedObject var studio: Studio
+    @ObservedObject private var fonts = FontCatalog.shared
+    @State private var design: FrameDesign
+    @State private var format: OutputFormat
+    @State private var preview: (image: CGImage, style: Int, id: UUID)?
+    @State private var error = ""
+    @State private var previewError = ""
+    @State private var quality: CGFloat = 94
+    @State private var plan: ExportPlan
+    @State private var rangeText = ""
+    @State private var rangeError = ""
+    @State private var warnings = [ExportWarning]()
+    @State private var reviewing = false
+    @State private var checking = false
+    @State private var preflight: Task<Void, Never>?
+    @State private var previewNonce = 0
+    @State private var singleName: String
+    @State private var seriesName: String
+    @State private var toPlatform = false
+    @State private var platforms: Set<CreatorPlatform> = [.douyin]
+    @State private var editingOrder = false
+    @State private var transferPhase: String?
+    @State private var usePageNames = false
+    @State private var joinPages = false
+    @State private var strip = StripOptions()
+    private var canJoin: Bool { !toPlatform && multiple && !hasMovies }
+    private var joined: Bool { joinPages && canJoin }
+    @State private var directory = ExportDestination.defaultFolder.path
+    private var selected: [PublicationPage] {
+        (try? studio.publication.pagesForExport(ids: plan.orderedIDs)) ?? []
+    }
+    private var previewPage: PublicationPage? { selected.first { $0.id == plan.previewID } }
+    private var movie: Bool { selected.first?.artwork.videos.isEmpty == false }
+    private var hasMovies: Bool { selected.contains { !$0.artwork.videos.isEmpty } }
+    private var hasPhotos: Bool { selected.contains { $0.artwork.videos.isEmpty } }
+    private var multiple: Bool { plan.multiple }
+    private var stale: Bool { plan.revision != studio.revision }
+    private var invalid: Bool {
+        checking || stale || plan.count == 0 || !rangeError.isEmpty || !previewError.isEmpty || platformIssue != nil
+            || !choices.contains(format)
+    }
+
+    init(studio: Studio, initialPlan: ExportPlan? = nil) {
+        self.studio = studio
+        let multi = studio.publication.multi && !studio.publication.pages.contains { !$0.artwork.videos.isEmpty }
+        #if DEBUG
+            let requested = initialPlan ?? DebugTour.testPlan
+            if DebugTour.active { _directory = State(initialValue: studio.library.root.path) }
+        #else
+            let requested = initialPlan
+        #endif
+        let initial =
+            requested
+            ?? ExportPlan(
+                scope: multi ? .all : .current,
+                orderedIDs: multi ? studio.publication.pages.map(\.id) : [studio.currentPage.id],
+                revision: studio.revision)
+        _plan = State(initialValue: initial)
+        _rangeText = State(initialValue: initial.numbers(in: studio.publication))
+        let pages = (try? studio.publication.pagesForExport(ids: initial.orderedIDs)) ?? [studio.currentPage]
+        _format = State(initialValue: pages.allSatisfy { !$0.artwork.videos.isEmpty } ? .movie : .png)
+        _design = State(initialValue: FrameDesign(keepSize: pages.first?.artwork.page?.split == true))
+        let project = BatchExport.safeName(studio.project?.name ?? "漫格")
+        let title =
+            studio.publication.multi ? BatchExport.safeName(pages.first?.title ?? studio.currentPage.title) : project
+        _singleName = State(initialValue: (try? ExportDestination.stem(title)) ?? title)
+        _seriesName = State(initialValue: (try? ExportDestination.stem(project)) ?? project)
+    }
+
+    var choices: [OutputFormat] {
+        if multiple { return hasPhotos ? [.png, .jpeg, .webp] : [.movie] }
+        return OutputFormat.allCases.filter { movie || $0 != .movie }
+    }
+    @State private var progress: Double?
+    @State private var task: Task<Void, Never>?
+    private var visibleOptions: [Bool] {
+        [multiple, format == .jpeg, design.style != 0, design.twoTone, design.caption.isEmpty, design.autoColor]
+    }
+    private var selectedSites: [CreatorPlatform] { CreatorPlatform.allCases.filter(platforms.contains) }
+    private var platformIssue: String? {
+        guard toPlatform else { return nil }
+        if platforms.isEmpty { return "请至少选择一个平台。" }
+        guard !selected.isEmpty else { return nil }
+        let pages = selected
+        for site in selectedSites {
+            if let problem = site.issue(count: pages.count, format: format, includesMovies: multiple && hasMovies) {
+                let first = pages.firstIndex { !$0.artwork.videos.isEmpty } ?? min(site.maxCount, pages.count - 1)
+                let number = studio.publication.pageNumbers[pages[first].id] ?? first + 1
+                return "输出第 \(first + 1) 张（原第 \(number) 页） · " + problem
+            }
+        }
+        return nil
+    }
+
+    private var platformPicker: some View {
+        VStack(spacing: 7) {
+            HStack {
+                Text("选择平台").font(.headline)
+                Text("可多选").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    if let folder = CreatorHost.extensionFolders.first {
+                        NSWorkspace.shared.activateFileViewerSelecting([folder])
+                    }
+                } label: {
+                    Label("Chrome 扩展", systemImage: "puzzlepiece.extension")
+                }
+                .buttonStyle(.link).font(.caption)
+                .help("在 Chrome 扩展管理页选择「加载未打包的扩展程序」，选取此文件夹。")
+            }
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(CreatorPlatform.allCases, id: \.self) { site in
+                    let chosen = platforms.contains(site)
+                    Button {
+                        if chosen { platforms.remove(site) } else { platforms.insert(site) }
+                        error = ""
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: site == .douyin ? "music.note" : "video.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 28, height: 28)
+                                .background(site == .douyin ? Color.black : Color.orange, in: RoundedRectangle(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(site.title).font(.headline)
+                                Text("最多 \(site.maxCount) 张").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 16)).foregroundStyle(chosen ? Color.accentColor : .secondary)
+                        }
+                        .padding(9).frame(maxWidth: .infinity)
+                        .background(chosen ? Color.accentColor.opacity(0.14) : .secondary.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(
+                            chosen ? Color.accentColor : .secondary.opacity(0.22), lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle(hover: .tile(9)))
+                    .studioAnimation(value: chosen)
+                    .accessibilityLabel(site.title + "图文")
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                    .help("最多 \(site.maxCount) 张，每张不超过 \(site.maxMB) MB")
+                }
+            }
+        }.padding(.horizontal, 5)
+    }
+    var output: CGSize {
+        if joined { return (try? strip.layout(selected, style: design, format: format).size) ?? .zero }
+        return design.outputSize(previewPage?.artwork.rect.size ?? studio.doc.rect.size)
+    }
+    private struct PreviewKey: Equatable {
+        let page: UUID?
+        let style: FrameDesign
+        let catalog: Int
+        let nonce: Int
+        let strip: StripOptions?
+        let pages: [UUID]
+        let format: OutputFormat
+    }
+    var body: some View {
+        VStack(spacing: 15) {
+            HStack {
+                Text("导出成品").font(.title2.bold())
+                Button {
+                    let selection = plan.orderedIDs
+                    preflight?.cancel()
+                    studio.sheet = nil
+                    studio.startFilm(ids: studio.publication.film == nil ? selection : nil)
+                } label: {
+                    Label(studio.publication.film == nil ? "合成一个视频" : "继续视频草稿", systemImage: "film")
+                }.disabled(stale || !rangeError.isEmpty || plan.count == 0)
+                Spacer()
+                if let page = previewPage {
+                    if joined {
+                        Text("\(plan.count) 页 → 1 张长图").foregroundStyle(.secondary)
+                    } else if studio.publication.multi {
+                        Button {
+                            plan.preview(plan.previewIndex - 1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .disabled(plan.previewIndex == 0).help("上一张预览")
+                        Text(
+                            "输出第 \(plan.previewIndex + 1) / \(plan.count) 张 · 原第 \(studio.publication.pageNumbers[page.id] ?? 0) 页"
+                        )
+                        .monospacedDigit().foregroundStyle(.secondary)
+                        Button {
+                            plan.preview(plan.previewIndex + 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .disabled(plan.previewIndex + 1 >= plan.count).help("下一张预览")
+                    }
+                    Text(verbatim: "\(Int(output.width)) × \(Int(output.height)) px").monospacedDigit().foregroundStyle(
+                        .secondary)
+                }
+            }.disabled(progress != nil || checking)
+            HStack(spacing: 17) {
+                ZStack {
+                    Color(nsColor: .underPageBackgroundColor)
+                    if stale {
+                        Button("工程已更改 · 刷新选页") { refreshPlan() }
+                    } else if !rangeError.isEmpty || previewPage == nil {
+                        ContentUnavailableView("请选择有效页码", systemImage: "doc.on.doc")
+                    } else if !previewError.isEmpty {
+                        Button("重试预览") { previewNonce += 1 }
+                    } else if let preview, preview.id == plan.previewID {
+                        let picture = Image(decorative: preview.image, scale: 1).resizable().scaledToFit().padding(20)
+                            .shadow(color: .black.opacity(0.13), radius: 5, y: 2)
+                        if joined { ScrollView { picture }.id(plan.orderedIDs) } else { picture }
+                    } else {
+                        ProgressView()
+                    }
+                }.clipShape(RoundedRectangle(cornerRadius: 12))
+                    .studioReveal(on: design.style, from: 0.92)
+                VStack(spacing: 7) {
+                    StudioTabs(title: "导出到", options: [false, true], selection: $toPlatform) {
+                        $0 ? "其他平台" : "本地"
+                    }.padding(.horizontal, 5)
+                    if toPlatform { platformPicker }
+                    Divider().padding(.horizontal, 5)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 11) {
+                            if studio.publication.multi { scopeControls }
+                            if canJoin {
+                                Picker("输出方式", selection: $joinPages) {
+                                    Text("分页输出").tag(false)
+                                    Text("拼成长图").tag(true)
+                                }.pickerStyle(.segmented).labelsHidden()
+                                if joined { StripControls(options: $strip) }
+                            }
+                            StudioTabs(
+                                title: multiple && hasMovies && hasPhotos ? "图片" : "格式", options: choices,
+                                selection: $format, showsTitle: true
+                            ) { $0.rawValue }
+                            if format == .jpeg { ValueRow("质量", $quality, 10...100, unit: "%") }
+                            if !joined || strip.mode != .custom { sizeAndOrder }
+                            Divider()
+                            Text("相框").font(.headline)
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
+                                ForEach(0..<FrameDesign.names.count, id: \.self) { i in
+                                    Button {
+                                        design.style = i
+                                        if i == 4 { design.twoTone = true }
+                                    } label: {
+                                        Text(FrameDesign.names[i]).frame(maxWidth: .infinity).padding(.vertical, 7)
+                                            .background(
+                                                i == design.style
+                                                    ? Color.accentColor.opacity(0.18) : .secondary.opacity(0.09),
+                                                in: RoundedRectangle(cornerRadius: 6))
+                                    }.buttonStyle(PressStyle(hover: .tile(6)))
+                                        .studioAnimation(value: i == design.style)
+                                        .accessibilityAddTraits(i == design.style ? .isSelected : [])
+                                }
+                            }
+                            if design.active {
+                                TintRow("相框颜色", $design.color)
+                                if design.style != 0 {
+                                    Toggle("双色边框", isOn: $design.twoTone).studioHover()
+                                    if design.twoTone { TintRow("第二种颜色", $design.accent) }
+                                }
+                                Toggle("保持画布尺寸", isOn: $design.keepSize).studioHover()
+                            }
+                            Divider()
+                            Text("题注").font(.headline)
+                            TextField("添加可选题注", text: $design.caption, axis: .vertical).lineLimit(1...3).textFieldStyle(
+                                .roundedBorder)
+                            if !design.caption.isEmpty {
+                                StudioTabs(title: "位置", options: [true, false], selection: $design.top, showsTitle: true) {
+                                    $0 ? "上方" : "下方"
+                                }
+                                Picker("字体", selection: $design.face) {
+                                    if !fonts.families.contains(design.face) { Text(design.face).tag(design.face) }
+                                    ForEach(fonts.families, id: \.self) { f in Text(f).tag(f) }
+                                }.studioHover()
+                                ValueRow("大小", $design.fontSize, 4...30)
+                                Toggle("自动选择文字颜色", isOn: $design.autoColor).studioHover()
+                                if !design.autoColor { TintRow("文字颜色", $design.captionColor) }
+                            }
+                            if !toPlatform {
+                                Divider()
+                                destinationFields
+                            }
+                        }.padding(5).studioAnimation(StudioMotion.change, value: visibleOptions)
+                    }
+                }.frame(width: 324)
+            }.disabled(progress != nil || checking)
+            if !error.isEmpty || !previewError.isEmpty {
+                Text(error.isEmpty ? previewError : error).foregroundStyle(.red).lineLimit(3)
+            }
+            HStack {
+                if let transferPhase {
+                    ProgressView().controlSize(.small)
+                    Text(transferPhase)
+                    Spacer()
+                    Button("停止等待") { task?.cancel() }
+                        .help("如果图片已交给平台，停止等待不会撤销上传。")
+                } else if let progress {
+                    ProgressView(value: progress)
+                    Text("\(Int(progress*100))%").monospacedDigit()
+                    Button("取消导出") { task?.cancel() }.keyboardShortcut(.cancelAction)
+                } else {
+                    if let platformIssue {
+                        Text(platformIssue).foregroundStyle(.orange)
+                    } else if toPlatform {
+                        Label("将导入\(selectedSites.map(\.title).joined(separator: "、"))的图文编辑页，不会自动发布。", systemImage: "arrow.up.forward.app")
+                            .foregroundStyle(.secondary)
+                    } else if movie && format != .movie && !multiple {
+                        Text("将导出当前视频帧").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("取消") {
+                        preflight?.cancel()
+                        studio.sheet = nil
+                    }.keyboardShortcut(.cancelAction)
+                    Button(
+                        checking ? "检查中…" : (joined ? "导出长图" : studio.publication.multi ? "导出 \(plan.count) 页" : "导出"),
+                        action: checkAndSave
+                    )
+                    .disabled(invalid).keyboardShortcut(.defaultAction)
+                }
+            }.studioAnimation(value: progress == nil)
+        }
+        .padding(23).frame(width: 860, height: 590).background(Color(nsColor: .windowBackgroundColor))
+        .interactiveDismissDisabled(progress != nil)
+        .onDisappear { preflight?.cancel() }
+        .sheet(isPresented: $editingOrder) {
+            ExportOrderSheet(studio: studio, plan: plan) { next in
+                plan = next
+                rangeText = next.numbers(in: studio.publication)
+                rangeError = ""
+            }
+        }
+        .sheet(isPresented: $reviewing) {
+            ExportWarningsSheet(issues: warnings, locate: locate, proceed: save)
+        }
+        .onChange(of: toPlatform) { _, enabled in
+            error = ""
+            if enabled { joinPages = false }
+            if enabled && !multiple && format == .movie { format = .png }
+        }
+        .onChange(of: format) { error = "" }
+        .onChange(of: plan.orderedIDs) { _, _ in
+            error = ""
+            previewError = ""
+            if !canJoin { joinPages = false }
+            if !choices.contains(format) { format = choices.first ?? .png }
+            if !multiple, let page = selected.first {
+                if movie && !toPlatform { format = .movie }
+                singleName = BatchExport.safeName(page.title)
+                design.keepSize = page.artwork.page?.split == true
+            }
+        }
+        .task(id: PreviewKey(page: plan.previewID, style: design, catalog: fonts.version, nonce: previewNonce,
+                             strip: joined ? strip : nil, pages: joined ? plan.orderedIDs : [], format: format)) {
+            await updatePreview()
+        }
+    }
+
+    private func updatePreview() async {
+        guard let page = previewPage else { preview = nil; return }
+        let style = design
+        if joined {
+            let request = strip, pages = selected, provider = studio.provider
+            let numbers = studio.publication.pageNumbers, chosen = format
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                let task = Task.detached(priority: .userInitiated) {
+                    try await request.render(pages, numbers: numbers, provider: provider, style: style,
+                                             format: chosen, preview: true)
+                }
+                let image = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+                try Task.checkCancellation()
+                preview = (image, style.style, page.id)
+                previewError = ""
+            } catch {
+                if !Task.isCancelled { preview = nil; previewError = error.localizedDescription }
+            }
+            return
+        }
+        let number = studio.publication.pageNumbers[page.id] ?? 1
+        let playhead = studio.recordedFrame(for: page.id)
+        if preview != nil { try? await Task.sleep(for: .milliseconds(55)) }
+        guard !Task.isCancelled else { return }
+        do {
+            let render = try await studio.provider.renderer(page, number: number, playhead: playhead, preview: true)
+            try Task.checkCancellation()
+            let img = try await Task.detached { try style.render(render, maxEdge: 940) }.value
+            guard !Task.isCancelled, plan.previewID == page.id else { return }
+            preview = (img, style.style, page.id)
+            previewError = ""
+        } catch {
+            if !Task.isCancelled { preview = nil; previewError = error.localizedDescription }
+        }
+    }
+
+    private func refreshPlan() {
+        let existing = Set(studio.publication.pages.map(\.id))
+        let retained = plan.orderedIDs.filter(existing.contains)
+        let ids = plan.scope == .all ? studio.publication.pages.map(\.id) : retained
+        plan = ExportPlan(scope: plan.scope, orderedIDs: ids, revision: studio.revision)
+        rangeText = plan.numbers(in: studio.publication)
+        rangeError = ""
+        previewNonce += 1
+    }
+    private func parseRange(_ value: String) {
+        rangeText = value
+        do {
+            plan.replace(try ExportPlan.parse(value, in: studio.publication))
+            rangeError = ""
+        } catch {
+            plan.replace([])
+            rangeError = error.localizedDescription
+        }
+    }
+    private var scopeControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StudioTabs(
+                title: "范围", options: ExportScope.allCases,
+                selection: Binding(
+                    get: { plan.scope },
+                    set: { scope in
+                        plan.scope = scope
+                        rangeError = ""
+                        switch scope {
+                        case .current: plan.replace([studio.currentPage.id])
+                        case .all: plan.replace(studio.publication.pages.map(\.id))
+                        case .specified: parseRange(rangeText)
+                }
+                    }), showsTitle: true
+            ) { $0 == .all ? "全部 \(studio.pageCount) 页" : $0.rawValue }
+            if plan.scope == .specified {
+                HStack {
+                    Text("页码").frame(width: 44, alignment: .leading)
+                    TextField("2,5-7,10", text: Binding(get: { rangeText }, set: parseRange))
+                        .textFieldStyle(.roundedBorder).accessibilityLabel("指定页码")
+                    Text("已选 \(plan.count) 页").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+                if !rangeError.isEmpty {
+                    Text(rangeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if plan.scope != .current {
+                HStack {
+                    let order = plan.numbers(in: studio.publication, separator: " → ")
+                    Text(order.isEmpty ? "尚未选择" : order).font(.callout.monospacedDigit())
+                        .lineLimit(1).truncationMode(.middle).help(order)
+                    Spacer(minLength: 4)
+                    Button("勾选与排序…") { editingOrder = true }.controlSize(.small)
+                }
+                if plan.count > 1 {
+                    Button("恢复工程顺序") {
+                        plan.restoreOrder(in: studio.publication)
+                        rangeText = plan.numbers(in: studio.publication)
+                    }.buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+    }
+
+    private var sizeAndOrder: some View {
+        HStack(spacing: 8) {
+            Text("尺寸").frame(width: 44, alignment: .leading)
+            Picker("尺寸", selection: $design.factor) {
+                Text("小 · 35%").tag(CGFloat(0.35))
+                Text("中 · 60%").tag(CGFloat(0.6))
+                Text("大 · 80%").tag(CGFloat(0.8))
+                Text("原尺寸").tag(CGFloat(1))
+            }.labelsHidden().fixedSize().studioHover()
+            if multiple && hasMovies && hasPhotos {
+                Text("视频页为 MP4").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var destinationFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if multiple && !joined {
+                StudioTabs(title: "命名", options: [false, true], selection: $usePageNames, showsTitle: true) {
+                    $0 ? "保留页名" : "名称 + 序号"
+                }
+            }
+            HStack(spacing: 8) {
+                let label = multiple && !joined && usePageNames ? "文件夹" : "文件名"
+                Text(label).frame(width: 44, alignment: .leading)
+                TextField(label, text: multiple ? $seriesName : $singleName)
+                    .textFieldStyle(.roundedBorder).accessibilityLabel(label)
+                if !multiple || joined { Text("." + format.ext).foregroundStyle(.secondary).monospaced() }
+            }
+            HStack(spacing: 8) {
+                Text("保存到").frame(width: 44, alignment: .leading)
+                TextField("导出文件夹", text: $directory)
+                    .textFieldStyle(.roundedBorder).truncationMode(.middle).help(directory)
+                    .accessibilityLabel("保存到")
+                Button("选择…", action: chooseDirectory).help("选择导出文件夹")
+            }
+            if multiple, !joined, let first = selected.first, let stem = try? ExportDestination.stem(seriesName) {
+                let file = BatchExport.filename(
+                    first, number: 1, count: plan.count,
+                    prefix: usePageNames ? nil : stem, format: format)
+                Label(stem + "/" + file, systemImage: "folder")
+                    .lineLimit(1).truncationMode(.middle).help(stem + "/" + file)
+                    .font(.caption).foregroundStyle(.secondary)
+                if hasMovies { Text("视频页导出为 MP4。").foregroundStyle(.secondary).font(.caption) }
+            }
+        }
+    }
+
+    private func chooseDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "选择文件夹"
+        panel.directoryURL = URL(fileURLWithPath: (directory as NSString).expandingTildeInPath, isDirectory: true)
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        directory = folder.path
+        error = ""
+    }
+
+    private func checkAndSave() {
+        guard !invalid, progress == nil else { return }
+        checking = true
+        let snapshot = studio.publication, revision = studio.revision, request = plan
+        let inventory = fonts.inventory
+        preflight?.cancel()
+        preflight = Task {
+            do {
+                let selected = try request.resolve(in: snapshot, revision: revision)
+                let current = inventory.ready ? inventory : await Task.detached { FontInventory.read() }.value
+                guard !Task.isCancelled else { return }
+                if !fonts.inventory.ready { fonts.install(current) }
+                let found = await Task.detached(priority: .userInitiated) {
+                    ExportWarning.scan(selected, numbers: snapshot.pageNumbers, fonts: current)
+                }.value
+                checking = false
+                guard !Task.isCancelled, case .export = studio.sheet, request == plan, revision == studio.revision
+                else { return }
+                if fonts.inventory != current { error = "字体目录已变化，请重新检查。"; return }
+                if found.isEmpty { save() } else { warnings = found; reviewing = true }
+            } catch {
+                checking = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func locate(_ issue: ExportWarning) {
+        guard let index = studio.publication.pages.firstIndex(where: { $0.id == issue.page }) else { return }
+        studio.sheet = nil
+        studio.goToPage(index)
+        guard studio.currentPage.id == issue.page, let item = studio.doc.element(.layer(issue.layer)) else { return }
+        studio.editingGroup = studio.doc.group(containing: item.id)?.id
+        studio.select(.layer(item.id))
+        if let target = studio.textTarget(issue.lobe) {
+            studio.setTextSelection(target, range: NSRange(location: 0, length: 0))
+        }
+        studio.tab(studio.selectionLocked ? .layers : .type)
+        studio.canvas?.reveal(item.bounds)
+    }
+
+    private func save() {
+        guard case .export = studio.sheet, progress == nil, !invalid else { return }
+        let pages: Publication
+        do { pages = try plan.resolve(in: studio.publication, revision: studio.revision) } catch {
+            self.error = error.localizedDescription; return
+        }
+        let combined = joined ? strip : nil
+        let batch = pages.multi && combined == nil
+        let numbers = studio.publication.pageNumbers
+        let provider = studio.provider
+        let first = pages.pages[0]
+        let number = numbers[first.id] ?? 1
+        let playhead = studio.recordedFrame(for: first.id)
+        let style = design
+        let chosen = format
+        let q = quality / 100
+        if toPlatform {
+            guard platformIssue == nil else { return }
+            let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen)
+            runExport {
+                defer { job.remove() }
+                let worker = Task.detached(priority: .userInitiated) {
+                    let render =
+                        batch
+                        ? Renderer(doc: first.artwork, sources: .init())
+                        : try await provider.renderer(first, number: number, playhead: playhead, preview: false)
+                    try await job.prepare(
+                        current: render, batch: batch ? pages : nil, style: style, quality: q,
+                        provider: batch ? provider : nil, pageNumbers: numbers, singlePage: first
+                    ) { value in
+                        await MainActor.run { progress = value }
+                    }
+                }
+                try await withTaskCancellationHandler(
+                    operation: { try await worker.value }, onCancel: { worker.cancel() })
+                try Task.checkCancellation()
+                var completed = Set<CreatorPlatform>()
+                do {
+                    try await job.send(phase: { transferPhase = $0 }, confirmed: { completed.insert($0) })
+                } catch {
+                    platforms.subtract(completed)
+                    throw error
+                }
+                studio.status = "已将 \(job.count) 张图片导入\(job.names)，尚未发布"
+            }
+            return
+        }
+        let destination: ExportDestination
+        do {
+            destination = try ExportDestination(name: pages.multi ? seriesName : singleName, directory: directory)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        let prefix = usePageNames ? nil : destination.stem
+        let target = destination.file(format)
+        let replace = !batch && FileManager.default.fileExists(atPath: target.path)
+        if replace {
+            guard (try? target.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+                error = "已有同名文件夹或链接，请更换文件名。"
+                return
+            }
+            guard studio.confirm("替换“\(target.lastPathComponent)”？", "该位置已有同名文件。替换后将无法恢复原内容。", action: "替换")
+            else { return }
+        }
+        runExport {
+            let worker = Task.detached(priority: .userInitiated) {
+                if let combined {
+                    return try await combined.write(pages.pages, numbers: numbers, provider: provider, style: style,
+                        format: chosen, quality: q, destination: destination, replace: replace) { value in
+                        await MainActor.run { progress = value }
+                    }
+                }
+                if batch {
+                    return try await BatchExport.write(
+                        pages, sources: ResourceSet(), style: style, format: chosen, quality: q,
+                        title: destination.stem,
+                        into: destination.folder, filenamePrefix: prefix, provider: provider, pageNumbers: numbers
+                    ) { value in
+                        await MainActor.run { progress = value }
+                    }
+                }
+                let render = try await provider.renderer(first, number: number, playhead: playhead, preview: false)
+                return try await destination.write(
+                    renderer: render, style: style, format: chosen, quality: q, replace: replace
+                ) { value in await MainActor.run { progress = value } }
+            }
+            let result = try await withTaskCancellationHandler(
+                operation: { try await worker.value }, onCancel: { worker.cancel() })
+            studio.status = batch ? "已导出 \(pages.pages.count) 页" : "已导出 " + result.lastPathComponent
+            #if DEBUG
+                if DebugTour.active { return }
+            #endif
+            UserDefaults.standard.set(destination.folder.path, forKey: ExportDestination.folderKey)
+            NSWorkspace.shared.activateFileViewerSelecting([result])
+        }
+    }
+
+    private func runExport(_ operation: @escaping @MainActor () async throws -> Void) {
+        progress = 0
+        error = ""
+        studio.busy = "正在导出…"
+        task = Task {
+            do {
+                try await operation()
+                studio.sheet = nil
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+                else if transferPhase != nil { self.error = "已停止等待。请在 Chrome 中确认是否已上传，再决定是否重试。" }
+            }
+            studio.busy = nil
+            transferPhase = nil
+            progress = nil
+            task = nil
+        }
+    }
+}

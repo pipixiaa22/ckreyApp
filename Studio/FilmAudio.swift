@@ -1,0 +1,299 @@
+import AVFoundation
+import Accelerate
+import AudioToolbox
+import Foundation
+
+/// Seek positions are source frames in ExtAudioFile, while the public interface
+/// always uses stereo 48 kHz. The system converter keeps its filter state
+/// across reads. Only a discontinuity (seek, clip change or loop) resets it.
+final class FilmAudioReader {
+    private let handle: ExtAudioFileRef
+    private let rate: Double
+    let length: Int
+    private var position = 0
+
+    static var format: AudioStreamBasicDescription {
+        .init(
+            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagsNativeFloatPacked,
+            mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8,
+            mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+    }
+    init(_ url: URL) throws {
+        var file: ExtAudioFileRef?
+        guard ExtAudioFileOpenURL(url as CFURL, &file) == noErr, let file else {
+            throw StudioError("无法读取音频「\(url.lastPathComponent)」，请尝试 WAV 或 M4A。")
+        }
+        var format = AudioStreamBasicDescription()
+        var total = Int64(0)
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var totalSize = UInt32(MemoryLayout<Int64>.size)
+        var client = Self.format
+        guard ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &format) == noErr,
+            ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileLengthFrames, &totalSize, &total) == noErr,
+            (8000...384000).contains(format.mSampleRate), (1...8).contains(format.mChannelsPerFrame),
+            total > 0, Double(total) / format.mSampleRate <= 43200,
+            ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, size, &client) == noErr
+        else {
+            ExtAudioFileDispose(file)
+            throw StudioError("音频采样率、声道或时长无效。请检查「\(url.lastPathComponent)」。")
+        }
+        handle = file
+        rate = format.mSampleRate
+        length = max(1, FilmClock.samples(Double(total) / format.mSampleRate))
+    }
+    deinit { ExtAudioFileDispose(handle) }
+
+    func read(at start: Int, count: Int) throws -> [Float] {
+        try Task.checkCancellation()
+        guard start >= 0, start <= length, count >= 0, count <= 262144 else { throw StudioError("录音读取区间无效。") }
+        if position != start {
+            guard ExtAudioFileSeek(handle, Int64((Double(start) * rate / 48000).rounded(.down))) == noErr else {
+                throw StudioError("无法定位到所选录音片段。")
+            }
+            position = start
+        }
+        var result = [Float](repeating: 0, count: count * 2)
+        var remaining = min(count, length - start)
+        let startPosition = position
+        try result.withUnsafeMutableBytes { raw in
+            while remaining > 0 {
+                var frames = UInt32(remaining)
+                let buffer = AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: frames * 8,
+                    mData: raw.baseAddress?.advanced(by: (position - startPosition) * 8))
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+                guard ExtAudioFileRead(handle, &frames, &list) == noErr else { throw StudioError("录音解码失败。") }
+                if frames == 0 {
+                    guard length - position <= 2048 else { throw StudioError("录音比记录的时长短，请重新导入。") }
+                    position += remaining
+                    break
+                }
+                remaining -= Int(frames)
+                position += Int(frames)
+            }
+        }
+        return result
+    }
+}
+
+enum FilmAudio {
+    static func ingest(_ url: URL, into store: AssetStore) throws -> FilmSource {
+        guard url.isFileURL, AssetRef.audioExtensions.contains(url.pathExtension.lowercased()),
+            try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        else {
+            throw StudioError("请选择本地 WAV、M4A、MP3、AIFF、AAC、CAF 或 FLAC 文件。")
+        }
+        let audio = try FilmAudioReader(url)
+        _ = try audio.read(at: 0, count: min(audio.length, 4096))
+        return FilmSource(ref: try store.put(url), name: url.lastPathComponent, length: audio.length)
+    }
+
+    static func waveform(_ source: FilmSource, store: AssetStore, bins: Int = 1200) throws -> [Float] {
+        let file = try FilmAudioReader(store.url(source.ref))
+        let count = max(1, min(file.length, bins))
+        var peaks = [Float](repeating: 0, count: count)
+        for at in stride(from: 0, to: file.length, by: 32768) {
+            let samples = try file.read(at: at, count: min(32768, file.length - at))
+            for i in 0..<(samples.count / 2) {
+                let bin = (at + i) * count / file.length
+                peaks[bin] = max(peaks[bin], abs(samples[2 * i]), abs(samples[2 * i + 1]))
+            }
+        }
+        return peaks
+    }
+
+    /// Export a clean, selected region without any original tags, paths or
+    /// unselected audio. Shared by forced alignment and standalone auditions.
+    static func writeWAV(_ clips: [FilmClip], from store: AssetStore, to url: URL) throws {
+        var file: ExtAudioFileRef?
+        var pcm = FilmAudioReader.format
+        var wave = pcm
+        wave.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked
+        wave.mBytesPerFrame = 4
+        wave.mBytesPerPacket = 4
+        wave.mBitsPerChannel = 16
+        guard
+            ExtAudioFileCreateWithURL(
+                url as CFURL, kAudioFileWAVEType, &wave, nil,
+                AudioFileFlags.eraseFile.rawValue, &file) == noErr, let file
+        else {
+            throw StudioError("无法创建试听文件。")
+        }
+        defer { ExtAudioFileDispose(file) }
+        guard
+            ExtAudioFileSetProperty(
+                file, kExtAudioFileProperty_ClientDataFormat,
+                UInt32(MemoryLayout.size(ofValue: pcm)), &pcm) == noErr
+        else { throw StudioError("录音转换失败。") }
+        for clip in clips {
+            let audio = try FilmAudioReader(store.url(clip.source.ref))
+            for at in stride(from: clip.lower, to: clip.upper, by: 16384) {
+                let count = min(16384, clip.upper - at)
+                var samples = try audio.read(at: at, count: count)
+                try samples.withUnsafeMutableBytes { raw in
+                    let buffer = AudioBuffer(
+                        mNumberChannels: 2, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+                    var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+                    guard ExtAudioFileWrite(file, UInt32(count), &list) == noErr else {
+                        throw StudioError("无法写入录音片段。")
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum FilmSolo: String, CaseIterable {
+    case all = "合听"
+    case voice = "对白"
+    case music = "配乐"
+}
+
+/// At most two source decoders live at a time. Preview and export call the
+/// same block function, including the limiter and duck envelope.
+final class FilmMixer {
+    private let plan: FilmPlan
+    private let store: AssetStore
+    private var voiceReader: (AssetRef, FilmAudioReader)?
+    private var musicReader: FilmAudioReader?
+    private let spans: [Range<Int>]
+    private(set) var peak: Float = 0
+    private(set) var limited = false
+    static let attack = 3840, release = 14400
+    static let floor: Float = 0.31622777
+
+    init(_ plan: FilmPlan, store: AssetStore) {
+        self.plan = plan
+        self.store = store
+        var combined = [Range<Int>]()
+        for sound in plan.sounds where sound.gain > 0 {
+            if let last = combined.last, sound.start - last.upperBound <= Self.attack + Self.release {
+                combined[combined.count - 1] = last.lowerBound..<sound.end
+            } else {
+                combined.append(sound.start..<sound.end)
+            }
+        }
+        spans = combined
+    }
+
+    private func firstIndex(_ count: Int, before: (Int) -> Bool) -> Int {
+        var left = 0
+        var right = count
+        while left < right {
+            let mid = (left + right) / 2
+            if before(mid) { left = mid + 1 } else { right = mid }
+        }
+        return left
+    }
+
+    func read(at start: Int, count: Int, solo: FilmSolo = .all) throws -> [Float] {
+        try Task.checkCancellation()
+        guard start >= 0, start <= plan.encodedLength, (0...262144).contains(count) else {
+            throw StudioError("混音区间无效。")
+        }
+        let end = min(plan.duration, start + count)
+        var out = [Float](repeating: 0, count: count * 2)
+        if solo != .music {
+            var index = firstIndex(plan.sounds.count) { plan.sounds[$0].end <= start }
+            while index < plan.sounds.count {
+                let sound = plan.sounds[index]
+                if sound.start >= end { break }
+                let lo = max(sound.start, start)
+                let hi = min(sound.end, end)
+                let source = sound.clip.source
+                if voiceReader?.0 != source.ref {
+                    voiceReader = (source.ref, try FilmAudioReader(store.url(source.ref)))
+                }
+                guard let file = voiceReader?.1, abs(file.length - source.length) <= 2 else {
+                    throw StudioError("「\(source.name)」时长与工程记录不同。")
+                }
+                let samples = try file.read(at: sound.clip.lower + lo - sound.start, count: hi - lo)
+                var gain = Float(sound.gain)
+                out.withUnsafeMutableBufferPointer { dst in
+                    vDSP_vsmul(
+                        samples, 1, &gain, dst.baseAddress!.advanced(by: (lo - start) * 2), 1,
+                        vDSP_Length(samples.count))
+                }
+                index += 1
+            }
+        }
+        if let music = plan.music, solo != .voice, end > music.start {
+            if musicReader == nil { musicReader = try FilmAudioReader(store.url(music.clip.source.ref)) }
+            guard let file = musicReader, abs(file.length - music.clip.source.length) <= 2 else {
+                throw StudioError("配乐长度与记录不同。")
+            }
+            let stop = min(plan.duration, music.loop ? plan.duration : music.start + music.clip.length)
+            var at = max(start, music.start)
+            var span = firstIndex(spans.count) { spans[$0].upperBound + Self.release <= at }
+            while at < min(stop, end) {
+                let offset = (at - music.start) % music.clip.length
+                let n = min(music.clip.length - offset, min(stop, end) - at)
+                let samples = try file.read(at: offset + music.clip.lower, count: n)
+                for i in 0..<n {
+                    let t = at + i
+                    var g = Float(music.gain)
+                    if music.fadeIn > 0 { g *= min(1, Float(t - music.start) / Float(music.fadeIn)) }
+                    if music.fadeOut > 0 { g *= min(1, Float(stop - t) / Float(music.fadeOut)) }
+                    if music.duck && solo == .all {
+                        while span < spans.count && spans[span].upperBound + Self.release <= t { span += 1 }
+                        if span < spans.count {
+                            let window = spans[span]
+                            let ramp = max(
+                                Float(window.lowerBound - t) / Float(Self.attack),
+                                Float(t - window.upperBound) / Float(Self.release)
+                            ).bounded(0, 1)
+                            g *= Self.floor + (1 - Self.floor) * ramp
+                        }
+                    }
+                    let p = (t - start) * 2
+                    out[p] += samples[i * 2] * g
+                    out[p + 1] += samples[i * 2 + 1] * g
+                }
+                at += n
+            }
+        }
+        for i in out.indices {
+            let x = out[i]
+            guard x.isFinite else { throw StudioError("录音样本无效。") }
+            let level = abs(x)
+            peak = max(peak, level)
+            if level > 0.90 {
+                limited = true
+                out[i] = (x < 0 ? -1 : 1) * (0.90 + 0.08 * tanhf((level - 0.90) / 0.08))
+            }
+        }
+        return out
+    }
+}
+
+extension FilmDraft {
+    /// Validate a portable project at the trust boundary without retaining
+    /// decoded waveforms. The same long source can occur in many segments.
+    func validateFiles(_ store: AssetStore) throws {
+        var inspected = [AssetRef: Int]()
+        var tables = [AssetRef: Int]()
+        func verify(_ source: FilmSource) throws {
+            try Task.checkCancellation()
+            if let length = inspected[source.ref] {
+                guard length == source.length else { throw StudioError("同一录音的长度记录不一致。") }
+                return
+            }
+            let file = try FilmAudioReader(store.url(source.ref))
+            guard abs(file.length - source.length) <= 2 else { throw StudioError("录音长度与工程记录不符。") }
+            _ = try file.read(at: 0, count: min(4096, file.length))
+            inspected[source.ref] = source.length
+        }
+        if let music { try verify(music.clip.source) }
+        for source in inbox { try verify(source) }
+        for line in cues {
+            for take in line.takes {
+                for clip in take.clips { try verify(clip.source) }
+                if let table = take.alignment, take.length < tables[table, default: Int.max] {
+                    _ = try FilmAlignment.read(table, store: store, length: take.length)
+                    tables[table] = take.length
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+dir=$(mktemp -d "$PWD/.build/tour.XXXXXXXX")
+echo "$dir"
+if [[ "${2:-}" == "--reduced" ]]; then export MANGA_STUDIO_TEST_REDUCED=1; fi
+if [[ "${1:-}" == "--polish" ]]; then
+  mkdir -p "$dir/fixtures"
+  cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
+  export MANGA_POLISH_CHECK=1
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--film" ]]; then
+  mkdir -p "$dir/fixtures"
+  cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
+  export MANGA_STUDIO_FILM_CHECK=1
+elif [[ "${1:-}" == "--workflow" ]]; then
+  mkdir -p "$dir/fixtures"
+  cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
+  export MANGA_STUDIO_BOOK_CHECK=1
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--navigation" ]]; then
+  export MANGA_STUDIO_NAV_CHECK=1
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--input" ]]; then
+  export MANGA_STUDIO_INPUT_CHECK=1
+else
+  mkdir -p "$dir/fixtures"
+  cp Examples/Single/*.sbe "$dir/fixtures/"
+  if command -v ffmpeg >/dev/null; then
+    ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24:duration=2 -c:v libx264 "$dir/fixtures/sample.mp4"
+  fi
+fi
+MANGA_STUDIO_TEST_ROOT="$dir" MANGA_STUDIO_UI_CHECK=1 .build/Build/Products/Debug/漫格.app/Contents/MacOS/漫格 \
+  -library-sidebar-visible YES -library-sidebar-width 210
+cat "$dir/result.txt"
+test "$(cat "$dir/result.txt")" = ok

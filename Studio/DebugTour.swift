@@ -1,0 +1,259 @@
+#if DEBUG
+    import AppKit
+
+    // Opt-in integration run using only a fresh disposable library.
+    @MainActor enum DebugTour {
+        static var active = false
+        static func start(window: NSWindow, studio: Studio) {
+            guard !active, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] != nil,
+                studio.projects.isEmpty
+            else { return }
+            active = true
+            let root = studio.library.root
+            let fm = FileManager.default
+            Task {
+                do {
+                    @MainActor func capture(_ name: String) async throws {
+                        try await Task.sleep(for: .milliseconds(440))
+                        var activeWindow = window
+                        while let sheet = activeWindow.attachedSheet { activeWindow = sheet }
+                        guard let content = activeWindow.contentView else {
+                            throw StudioError("窗口未就绪")
+                        }
+                        let view = content.superview ?? content
+                        guard
+                            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                        else {
+                            throw StudioError("无法读取原生窗口")
+                        }
+                        NSGraphicsContext.saveGraphicsState()
+                        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                        NSColor.windowBackgroundColor.setFill()
+                        view.bounds.fill()
+                        NSGraphicsContext.restoreGraphicsState()
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        try rep.representation(using: .png, properties: [:])?.write(
+                            to: root.appendingPathComponent(name + ".png"))
+                    }
+                    NSApp.appearance = NSAppearance(named: .darkAqua)
+                    window.setContentSize(.init(width: 1240, height: 800))
+                    // Interactive inspection only. Opens the video workspace
+                    // with the bundled story. Never clicks export or upload.
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_FILM_PREVIEW"] == "1" {
+                        studio.openFile(root.appendingPathComponent("fixtures/workflow.sbe"))
+                        for _ in 0..<600 where studio.busy != nil || studio.loadingPage {
+                            try await Task.sleep(for: .milliseconds(25))
+                        }
+                        let ids = try ExportPlan.parse("1,2,5,8", in: studio.publication)
+                        studio.startFilm(ids: ids)
+                        studio.filmSession?.edit("预览无声漫画") { film in
+                            film.ratio = .original
+                            for i in film.scenes.indices {
+                                film.scenes[i].ordered = true
+                                for j in film.scenes[i].cues.indices { film.scenes[i].cues[j].silent = true }
+                            }
+                        }
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_POLISH_CHECK"] == "1" {
+                        try await checkPolish(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_FILM_CHECK"] == "1" {
+                        try await checkFilm(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1" {
+                        try await bubbleBenchmark(window, studio)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    if let scenario = ProcessInfo.processInfo.environment["MANGA_BOOK_BENCH"] {
+                        try await bookBenchmark(scenario, window, studio)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_BOOK_CHECK"] == "1" {
+                        try await checkWorkflow(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_NAV_CHECK"] == "1" {
+                        try await checkNavigation(window, studio)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    // Interactive handoff check. Never initiate an upload from a test launch.
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_EXPORT_CHECK"] == "1" {
+                        guard let folder = Bundle.main.url(forResource: "DouyinImport", withExtension: nil) else {
+                            throw StudioError("缺少图文扩展")
+                        }
+                        studio.load(["01", "02", "03"].map { folder.appendingPathComponent("sample/\($0).png") })
+                        for _ in 0..<300 where studio.busy != nil { try await Task.sleep(for: .milliseconds(30)) }
+                        guard studio.pageCount == 3 else { throw StudioError("测试图导入失败") }
+                        studio.showExport()
+                        try await capture("creator-export")
+                        return
+                    }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_INPUT_CHECK"] == "1" {
+                        try await checkInput(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    try await capture("home")
+                    let examples = root.appendingPathComponent("fixtures")
+                    let urls = try fm.contentsOfDirectory(at: examples, includingPropertiesForKeys: nil).filter {
+                        $0.pathExtension == "sbe"
+                    }.sorted { $0.path < $1.path }
+                    var prepared = [Prepared]()
+                    var samples = [PublicationPage]()
+                    for url in urls {
+                        let entry = try Portable.read(url, into: studio.library.assets)
+                        let bank = try await MediaImport.open(entry.publication, store: studio.library.assets)
+                        studio.enter(Project(name: entry.name), entry.publication, bank)
+                        guard await studio.save("import") else { throw StudioError("导入失败") }
+                        var art = entry.publication.cover
+                        art.pageTitle = entry.name.components(separatedBy: " · ").first
+                        samples.append(PublicationPage(art))
+                        if let base = entry.publication.cover.base, let ref = base.ref, let src = bank.values[ref] {
+                            prepared.append(Prepared(media: base.media, source: src))
+                        }
+                    }
+                    guard prepared.count >= 2 else { throw StudioError("Missing sample projects") }
+                    await studio.home()
+                    try await capture("library")
+                    let sample = root.appendingPathComponent("三页漫画示例.sbe")
+                    let book = Publication(pages: samples)
+                    try Portable(name: "周末小记", publication: book).write(sample, from: studio.library.assets)
+                    studio.openFile(sample)
+                    for _ in 0..<300 where studio.busy != nil { try await Task.sleep(for: .milliseconds(20)) }
+                    guard studio.pageCount == 3 else { throw StudioError("三页导入失败") }
+                    try await capture("publication")
+                    studio.goToPage(1)
+                    if let balloon = studio.doc.layers.first {
+                        studio.select(.layer(balloon.id))
+                        studio.tab(.type)
+                    }
+                    try await capture("publication-edit")
+                    studio.goToPage(2)
+                    try await capture("publication-end")
+                    studio.goToPage(1)
+                    studio.showExport()
+                    try await capture("publication-export")
+                    studio.sheet = nil
+                    try await Task.sleep(for: .milliseconds(320))
+                    await studio.home()
+                    try await capture("publication-library")
+                    let series = try studio.library.addFolder("周末企划")
+                    let drafts = try studio.library.addFolder("草稿", parent: series)
+                    let chapter = try studio.library.addFolder("第二话", parent: drafts)
+                    _ = try studio.library.addFolder("已发布", parent: series)
+                    studio.refresh()
+                    guard let card = studio.projects.first(where: { $0.pageCount == 3 }) else {
+                        throw StudioError("缺少多页项目")
+                    }
+                    studio.filter = .unfiled
+                    studio.moveProject(card, to: chapter)
+                    guard !studio.filtered.contains(where: { $0.id == card.id }) else {
+                        throw StudioError("项目移动失败")
+                    }
+                    studio.filter = .folder(chapter)
+                    guard studio.filtered.map(\.id) == [card.id] else { throw StudioError("子文件夹筛选失败") }
+                    try await capture("folders")
+                    studio.showSettings(.shortcuts)
+                    try await capture("shortcuts")
+                    studio.sheet = nil
+                    studio.filter = .all
+                    try await Task.sleep(for: .milliseconds(350))
+                    studio.newProject("manga")
+                    studio.install(Array(prepared.prefix(2)), into: .pair)
+                    studio.editPage { $0.layout.split_angle = -12 }
+                    try await capture("page")
+                    studio.addBubble("oval", at: CGPoint(x: 835, y: 165))
+                    studio.editBubble {
+                        $0.text = "周末见！"
+                        $0.tips = [CGPoint(x: -147, y: 205)]
+                        $0.setFont("PingFang SC", size: 48, bold: true, italic: false)
+                    }
+                    try await capture("bubble")
+                    studio.tab(.type)
+                    try await capture("type")
+                    studio.select(.panel(1))
+                    studio.adjust(.init(darken: 35, blur: 12))
+                    try await capture("photo")
+                    studio.tab(.layers)
+                    try await capture("layers")
+                    await studio.save()
+                    studio.newProject("collage")
+                    studio.install(prepared, into: .panels(0))
+                    try await capture("collage")
+                    await studio.home()
+                    try await capture("saved")
+                    if let card = studio.projects.first {
+                        studio.sheet = .history(card)
+                        try await capture("history")
+                        studio.sheet = nil
+                        try await Task.sleep(for: .milliseconds(350))
+                    }
+                    NSApp.appearance = NSAppearance(named: .aqua)
+                    window.appearance = NSAppearance(named: .aqua)
+                    window.setContentSize(.init(width: 1010, height: 672))
+                    studio.newProject()
+                    studio.install([prepared[0]], into: .primary)
+                    try await capture("compact")
+                    studio.sheet = .crop
+                    try await capture("crop")
+                    studio.sheet = nil
+                    try await Task.sleep(for: .milliseconds(350))
+                    studio.sheet = .export
+                    try await capture("export")
+                    studio.sheet = nil
+                    try await Task.sleep(for: .milliseconds(350))
+                    studio.toggleDual()
+                    studio.install([prepared[1]], into: .right)
+                    studio.toggleMeme()
+                    try await capture("dual")
+                    let video = examples.appendingPathComponent("sample.mp4")
+                    if fm.fileExists(atPath: video.path) {
+                        await studio.home()
+                        let item = try await MediaImport.load(video, into: studio.library.assets)
+                        studio.newProject()
+                        studio.install([item], into: .primary)
+                        studio.toggleDual()
+                        studio.install([item], into: .right)
+                        studio.player.seek(20)
+                        try await capture("video")
+                    }
+                    await studio.home()
+                    try await capture("light")
+                    studio.showSettings()
+                    try await capture("storage")
+                    studio.sheet = nil
+                    // AppKit ignores terminate while the window still owns a sheet.
+                    for _ in 0..<100 where window.attachedSheet != nil {
+                        try await Task.sleep(for: .milliseconds(20))
+                    }
+                    guard window.attachedSheet == nil else { throw StudioError("设置窗口未关闭") }
+                    try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                } catch {
+                    try? Data(String(describing: error).utf8).write(to: root.appendingPathComponent("result.txt"))
+                    // A failing test must not keep a modal test process alive.
+                    studio.warning = nil
+                    studio.sheet = nil
+                    if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                    if window.attachedSheet != nil || studio.busy != nil { exit(1) }
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+#endif
