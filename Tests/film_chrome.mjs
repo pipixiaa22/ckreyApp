@@ -7,13 +7,39 @@ import {createHash, randomUUID} from "node:crypto";
 import assert from "node:assert/strict";
 import {pathToFileURL} from "node:url";
 
+// Use independent extension installs. The JSON run also removes the
+// structured-clone manifest key, exercising older extension messaging.
+const variant = process.env.FILM_BROWSER_MODE;
+if (!variant) {
+  for (const mode of ["native", "base64", "json"]) {
+    execFileSync(process.execPath, [process.argv[1]], {
+      env:{...process.env, FILM_BROWSER_MODE:mode}, stdio:"inherit"
+    });
+  }
+  process.exit(0);
+}
+// Optional legacy mode runs an actual pre-148 binary and the unmodified extension.
+assert.ok(["native", "base64", "json", "legacy"].includes(variant));
+
 const tools = path.resolve(process.env.FILM_BROWSER_DIR || ".build/film-dev/browser");
 const {default: puppeteer} = await import(pathToFileURL(path.join(tools, "node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js")));
 const scratch = await fs.mkdtemp(path.resolve(".build/chrome-video-"));
 const userDataDir = path.join(scratch, "Profile");
 const executablePath = path.join(tools, "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const app = path.resolve(".build/Build/Products/Debug/漫格.app/Contents");
+const app = path.join(scratch, "漫格.app/Contents");
+await fs.cp(path.resolve(".build/Build/Products/Debug/漫格.app/Contents"), app, {recursive:true});
 const extension = path.join(app, "Resources/DouyinImport");
+if (variant === "base64" || variant === "json") {
+  const helpers = path.join(extension,"base64.js");
+  await fs.writeFile(helpers, "delete Uint8Array.fromBase64; delete Uint8Array.prototype.toBase64;\n" +
+    await fs.readFile(helpers,"utf8"));
+}
+if (variant === "json") {
+  const file = path.join(extension,"manifest.json");
+  const manifest = JSON.parse(await fs.readFile(file,"utf8"));
+  delete manifest.message_serialization;
+  await fs.writeFile(file, JSON.stringify(manifest));
+}
 const extensionID = createHash("sha256").update(extension).digest("hex").slice(0, 32)
   .replace(/[0-9a-f]/g, n => "abcdefghijklmnop"[parseInt(n, 16)]);
 const hosts = path.join(userDataDir, "NativeMessagingHosts");
@@ -22,10 +48,14 @@ const host = {name:"local.mangastudio.film", description:"isolated video check",
   path:path.join(app,"MacOS/漫格"), type:"stdio",allowed_origins:["chrome-extension://" + extensionID + "/"]};
 await fs.writeFile(path.join(hosts, host.name + ".json"), JSON.stringify(host));
 const browser = await puppeteer.launch({
-  executablePath, userDataDir, headless:true, enableExtensions:[extension], pipe:true,
+  executablePath, userDataDir, headless:true, enableExtensions:variant === "legacy" ? true : [extension], pipe:true,
   env:{...process.env, MANGA_STUDIO_TEST_ROOT:scratch},
-  args:["--disable-background-networking", "--no-first-run", "--no-default-browser-check",
+  args:[...(variant === "legacy" ? ["--disable-extensions-except="+extension, "--load-extension="+extension] : []),
+        "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
         "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-component-update", "--disable-sync"]
+}).catch(async error => {
+  if (!process.env.FILM_KEEP_PROFILE) await fs.rm(scratch,{recursive:true,force:true});
+  throw error;
 });
 const inspect = await browser.target().createCDPSession();
 const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
@@ -46,6 +76,44 @@ const allSizes = (process.env.FILM_SIZES || "50,500,1000").split(",").map(Number
 let worker;
 let rendererFloor = new Map();
 const diskKiB = () => Number(execFileSync("/usr/bin/du", ["-sk",userDataDir], {encoding:"utf8"}).split(/\s/)[0]);
+
+async function testImages(native) {
+  const url = "https://creator.douyin.com/creator-micro/content/upload?default-tab=3";
+  const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on("request", r => r.url() === url ?
+    r.respond({contentType:"text/html; charset=utf-8",body:'<body>上传图文<input type=file accept="image/png" multiple></body>'}) :
+    r.abort());
+  await page.goto(url);
+  const status = await worker.evaluate(async url => {
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    const call = async (command, data) => (await chrome.scripting.executeScript({
+      target:{tabId:tab.id}, func:transfer, args:["douyin",command,data]
+    }))[0].result;
+    const presence = (await chrome.scripting.executeScript({
+      target:{tabId:tab.id}, func:() => typeof Uint8Array.fromBase64 === "function"
+    }))[0].result;
+    const results = [presence, await call("start",null)];
+    for (const n of [524288, 65537, 17]) {
+      const data = Uint8Array.from({length:n}, (_,i) => (i*157 + n) & 255);
+      results.push(await call("chunk",{name:"第 1 张.png", type:"image/png", bytes:encodeBytes(data), last:n===17}));
+    }
+    results.push(await call("send",1));
+    return results;
+  }, url);
+  assert.deepEqual(status,[native,"ok","ok","ok","ok","ok"]);
+  const intact = await page.evaluate(async () => {
+    const file = document.querySelector("input").files[0];
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let at = 0;
+    for (const n of [524288, 65537, 17])
+      for (let i=0;i<n;i++) if (bytes[at++] !== ((i*157+n)&255)) return false;
+    return file.name==="第 1 张.png" && at===bytes.length;
+  });
+  assert.ok(intact);
+  await page.close();
+  console.log("Image chunks verified",variant);
+}
 
 async function test(site, megabytes, mode) {
   const job = uuid(), token = uuid(), root = path.join(scratch, "CreatorExports/Film-v1", job);
@@ -153,15 +221,39 @@ async function test(site, megabytes, mode) {
 }
 
 try {
-  console.log("Chrome for Testing",await browser.version(),"local fixtures, isolated profile");
+  console.log("Chrome for Testing",await browser.version(),"local fixtures, isolated profile",variant);
   const target = await browser.waitForTarget(t=>t.type()==="service_worker" && t.url().startsWith("chrome-extension://"+extensionID),
                                              {timeout:10000});
-  worker = await target.worker();
-  worker.on("console", msg => console.log("worker:",msg.text().slice(0,200)));
+  if (process.env.FILM_VERBOSE) console.log("Worker target",target.url());
+  if (variant === "legacy") {
+    // Older workers may have created their execution context before the
+    // driver's worker wrapper subscribes. Evaluate the same fixture directly.
+    const connection = await target.createCDPSession();
+    worker = {async evaluate(fn,...args) {
+      const response = await connection.send("Runtime.evaluate", {
+        expression:"("+fn.toString()+")(..."+JSON.stringify(args)+")", awaitPromise:true, returnByValue:true
+      }, {timeout:15000});
+      if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
+      return response.result.value;
+    }};
+  } else {
+    worker = await target.worker();
+    worker.on("console", msg => console.log("worker:",msg.text().slice(0,200)));
+  }
+  const native = await worker.evaluate(() => {
+    const original = globalThis.receiveJSONFilm;
+    globalThis.jsonTests = 0;
+    globalThis.receiveJSONFilm = (...args) => { ++globalThis.jsonTests; return original(...args); };
+    return typeof Uint8Array.fromBase64 === "function" && typeof Uint8Array.prototype.toBase64 === "function";
+  });
+  if (variant !== "legacy") assert.equal(native,variant==="native");
+  console.log("Native Base64 present",native);
+  await testImages(native);
   for (const mb of allSizes) {
     await test("douyin",mb,"send");
     await test("kuaishou",mb,"send");
   }
+  assert.equal(await worker.evaluate(() => globalThis.jsonTests),["json","legacy"].includes(variant) ? allSizes.length*2 : 0);
   await test("kuaishou",allSizes[0],"fail");
   for (const mode of ["cancel","switch","occupied","login","limit","reload"]) await test("douyin",allSizes[0],mode);
 } finally {

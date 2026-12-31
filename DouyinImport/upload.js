@@ -59,7 +59,15 @@ function transfer(site, command, data) {
   const batch = globalThis.mangeBatch;
   if (!batch || input !== batch.input) return "lost";
   if (command === "chunk") {
-    batch.parts.push(Uint8Array.fromBase64(data.bytes));
+    // transfer() is serialized alone and has no access to worker helpers.
+    if (typeof Uint8Array.fromBase64 === "function") {
+      batch.parts.push(Uint8Array.fromBase64(data.bytes));
+    } else {
+      const binary = atob(data.bytes);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; ++i) bytes[i] = binary.charCodeAt(i);
+      batch.parts.push(bytes);
+    }
     if (data.last) {
       batch.files.items.add(new File(batch.parts, data.name, {type:data.type}));
       batch.parts = [];

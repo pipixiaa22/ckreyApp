@@ -5,6 +5,8 @@ struct FilmExportSheet: View {
     let work: FilmWorkspace
     @ObservedObject var delivery: FilmDelivery
     @State private var local = true
+    @State private var subtitles = false
+    @State private var subtitleIssue = ""
     @State private var codec = FilmCodec.h264
     @State private var sites = Set<CreatorPlatform>()
     @State private var rates = [CreatorPlatform: Int]()
@@ -63,6 +65,7 @@ struct FilmExportSheet: View {
                 if let result = delivery.result { Text(result).foregroundStyle(.secondary) }
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.red).lineLimit(3) }
+            if local && subtitles && !subtitleIssue.isEmpty { Text(subtitleIssue).foregroundStyle(.red) }
             if let incompatibility { Text(incompatibility).foregroundStyle(.orange) }
             Divider()
             HStack {
@@ -135,11 +138,17 @@ struct FilmExportSheet: View {
                 Spacer()
                 Stepper("码率 \(bitrate) Mb/s", value: $bitrate, in: 1...64)
             }
+            if local {
+                Toggle("同时导出 SRT 字幕", isOn: $subtitles)
+                    .disabled(plan?.shots.contains { !$0.lines.isEmpty } != true)
+                    .help("按对白原文和实际时间在本地 MP4 旁保存同名 UTF-8 字幕")
+            }
             if !sites.isEmpty {
-                Text("将交给 Chrome 当前登录的创作者账号，请先核对。仅导入编辑页，不自动发布。平台处理及限制以当前网页为准。")
+                CreatorBrowserPicker()
+                Text("将交给所选浏览器当前登录的创作者账号，请先核对。仅导入编辑页，不自动发布。平台处理及限制以当前网页为准。")
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 HStack {
-                    Button("定位 Chrome 扩展") {
+                    Button("定位浏览器扩展") {
                         if let folder = CreatorHost.extensionFolders.first {
                             NSWorkspace.shared.activateFileViewerSelecting([folder])
                         }
@@ -247,12 +256,28 @@ struct FilmExportSheet: View {
     }
     private func start() {
         guard let plan, !delivery.running else { return }
+        subtitleIssue = ""
         var output: URL?
+        var sidecar: FilmSubtitles?
         if local {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.mpeg4Movie]
             panel.nameFieldStringValue = BatchExport.safeName(title) + ".mp4"
             guard panel.runModal() == .OK, let url = panel.url else { return }
+            if subtitles && plan.shots.contains(where: { !$0.lines.isEmpty }) {
+                let srt = FilmSubtitles.url(beside: url)
+                let replace = FileManager.default.fileExists(atPath: srt.path)
+                if replace {
+                    guard let info = try? srt.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                          info.isRegularFile == true, info.isSymbolicLink != true else {
+                        subtitleIssue = "同名字幕位置不是普通文件，请更换文件名。"
+                        return
+                    }
+                    guard work.studio?.confirm("替换“\(srt.lastPathComponent)”？",
+                        "已有同名字幕，替换后无法恢复原内容。", action: "替换") == true else { return }
+                }
+                sidecar = FilmSubtitles(replace: replace)
+            }
             output = url
         }
         if work.draft.bitrate != plan.bitrate || (work.draft.outputEdge ?? 1920) != edge {
@@ -262,7 +287,7 @@ struct FilmExportSheet: View {
             }
         }
         delivery.start(
-            FilmDelivery.groups(plan, sites: sites, local: output, rates: rates, codec: codec),
+            FilmDelivery.groups(plan, sites: sites, local: output, rates: rates, codec: codec, subtitles: sidecar),
             revision: work.revision, store: work.store)
         work.panel = nil
     }

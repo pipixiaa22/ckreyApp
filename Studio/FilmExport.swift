@@ -158,7 +158,7 @@ enum FilmExport {
     @discardableResult
     static func write(
         _ plan: FilmPlan, store: AssetStore, to destination: URL, hardware: Bool = true,
-        useMetal: Bool = true, codec: FilmCodec = .h264, platform: Bool = false,
+        useMetal: Bool = true, codec: FilmCodec = .h264, platform: Bool = false, subtitles: FilmSubtitles? = nil,
         progress: @escaping @Sendable (FilmProgress) async -> Void = { _ in }
     ) async throws -> FilmExportStats {
         let started = now()
@@ -171,6 +171,7 @@ enum FilmExport {
         guard plan.fonts == RenderFonts.shared.snapshot else {
             throw StudioError("可用字体已发生变化，请重新检查视频预览。")
         }
+        let subtitleData = try subtitles.map { _ in try FilmSubtitles.data(plan) }
         let parent = destination.deletingLastPathComponent()
         if let space = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, space < plan.estimatedBytes * 12 / 10 + 16_777_216
@@ -228,7 +229,14 @@ enum FilmExport {
         guard plan.fonts == RenderFonts.shared.snapshot else {
             throw StudioError("导出期间字体列表已更改，为避免前后画面不同，请核对后重试。")
         }
-        guard rename(target.path, destination.path) == 0 else { throw StudioError("无法提交成片，请检查写入权限和可用空间。") }
+        func publishMovie() throws {
+            guard rename(target.path, destination.path) == 0 else { throw StudioError("无法提交成片，请检查写入权限和可用空间。") }
+        }
+        if let subtitles, let subtitleData {
+            try subtitles.publish(subtitleData, beside: destination, commitMovie: publishMovie)
+        } else {
+            try publishMovie()
+        }
         stats.elapsed = now() - started
         await progress(.init(phase: "成片已就绪", fraction: 1))
         return stats

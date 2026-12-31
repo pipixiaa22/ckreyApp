@@ -22,6 +22,14 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         try await softwareUpdates()
         Lettering.registerFonts()
+        if CommandLine.arguments.contains("--publication-only") {
+            try await publishing(root)
+            return
+        }
+        if CommandLine.arguments.contains("--publication-benchmark") {
+            try await publishingBenchmark(root)
+            return
+        }
         if CommandLine.arguments.contains("--strip-benchmark") {
             try await stripBenchmark(root)
             return
@@ -55,6 +63,7 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         try await fontRepairs(root)
         try await dialogueFlow(root)
         try await exportPlan(root)
+        try await publishing(root)
         try await workflow(root)
         try await layerFlow(root)
         try await polish(root)

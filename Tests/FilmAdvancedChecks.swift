@@ -316,8 +316,10 @@ extension Checks {
         let local = root.appendingPathComponent("local-final.mp4")
         let plan = try FilmPlan(book: book, draft: book.film!, store: store, edge: 320)
         let both = Set(CreatorPlatform.allCases)
-        let groups = FilmDelivery.groups(plan, sites: both, local: local, rates: [:])
+        let groups = FilmDelivery.groups(plan, sites: both, local: local, rates: [:], subtitles: .init(replace: false))
         try check(groups.count == 1 && groups[0].sites.count == 2)
+        let webOnly = FilmDelivery.groups(plan, sites: both, local: nil, rates: [:], subtitles: .init(replace: true))
+        try check(webOnly.allSatisfy { $0.subtitles == nil })
         try check(FilmDelivery.groups(plan, sites: both, local: local, rates: [.kuaishou: 4_000_000]).count == 2)
         let localHEVC = FilmDelivery.groups(plan, sites: both, local: local, rates: [:], codec: .hevc)
         try check(localHEVC.count == 2 && localHEVC[0].codec == .hevc && localHEVC[0].sites.isEmpty
@@ -350,8 +352,11 @@ extension Checks {
         try check(delivery.encoded == 1 && delivery.pending.count == 1 && delivery.retained == [.kuaishou])
         try check(delivery.confirmed == [.douyin] && delivery.localURL == local && delivery.revision == 42)
         let data = try Data(contentsOf: local)
+        let srt = FilmSubtitles.url(beside: local)
+        try check(try Data(contentsOf: srt) == FilmSubtitles.data(plan))
         let cached = delivery.pending[0].job!.movie
         try check(try Data(contentsOf: cached) == data)
+        try check(!fm.fileExists(atPath: FilmSubtitles.url(beside: cached).path))
         try Data("a later save".utf8).write(to: local, options: .atomic)
         try check(try Data(contentsOf: cached) == data)
         delivery.start(delivery.pending, revision: 42, store: store, retry: true, base: parent, connect: connect)

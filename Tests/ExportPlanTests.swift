@@ -1,6 +1,38 @@
 import AppKit
 
 extension Checks {
+    static func publishingBenchmark(_ root: URL) async throws {
+        let store = try AssetStore(root.appendingPathComponent("publication-assets"))
+        let url = URL(fileURLWithPath: "Examples/望潮岬 · 十二页漫画.sbe")
+        let original = try Portable.read(url, into: store).publication
+        let ids = try ExportPlan.parse("8,2,5,1,3,4,6,7,9-12", in: original)
+        let book = Publication(pages: try original.pagesForExport(ids: ids))
+        var style = FrameDesign(style: 4, caption: "望潮岬 · 试印")
+        style.factor = 0.6
+        let provider = PageResourceProvider(store: store)
+        let kind = ProcessInfo.processInfo.environment["BOOK_OUTPUT"] ?? "png"
+        let sampler = FilmBench.Sampler()
+        let begin = ProcessInfo.processInfo.systemUptime
+        let file: URL
+        if kind == "png" {
+            file = try await BatchExport.write(book, sources: .init(), style: style, format: .png, quality: 1,
+                                               title: "望潮岬", into: root, provider: provider) { _ in }
+        } else if let format = PublicationFormat(rawValue: kind) {
+            let destination = try ExportDestination(name: "望潮岬", directory: root.path)
+            file = try await PublicationExport(format: format).write(book.pages, numbers: original.pageNumbers,
+                provider: provider, style: style, destination: destination, replace: false)
+        } else if kind == "srt" {
+            let plan = try FilmPlan(book: book, draft: FilmDraft(pages: book.pages), store: store)
+            file = root.appendingPathComponent("望潮岬.srt")
+            try FilmSubtitles.data(plan).write(to: file, options: .atomic)
+        } else { throw StudioError("请检查待测格式") }
+        let elapsed = ProcessInfo.processInfo.systemUptime - begin
+        let paths = (try? FileManager.default.contentsOfDirectory(at: file, includingPropertiesForKeys: nil)) ?? [file]
+        let bytes = try paths.reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+        print(String(format: "publication,%@,%d,%.6f,%.3f,%d", kind, book.pages.count, elapsed, sampler.peak, bytes))
+    }
+
+
     static func stripBenchmark(_ root: URL) async throws {
         let store = try AssetStore(root.appendingPathComponent("strip-assets"))
         let format: OutputFormat = CommandLine.arguments.contains("--webp") ? .webp : .png

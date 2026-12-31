@@ -51,7 +51,7 @@ async function* chunks(files) {
   const chunk = 512 * 1024;
   for (const file of files) {
     for (let pos = 0; pos < file.size; pos += chunk) {
-      const bytes = new Uint8Array(await file.slice(pos, pos + chunk).arrayBuffer()).toBase64();
+      const bytes = encodeBytes(new Uint8Array(await file.slice(pos, pos + chunk).arrayBuffer()));
       yield {bytes, name:file.name, type:file.type, last:pos + chunk >= file.size};
     }
   }

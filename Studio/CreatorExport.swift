@@ -1,6 +1,49 @@
 import AppKit
 import CryptoKit
 
+enum CreatorBrowser: String, CaseIterable {
+    case chrome = "Chrome", edge = "Edge", brave = "Brave", arc = "Arc", chromium = "Chromium"
+    static let preference = "creator-export-browser"
+    var bundleID: String {
+        switch self {
+        case .chrome: "com.google.Chrome"
+        case .edge: "com.microsoft.edgemac"
+        case .brave: "com.brave.Browser"
+        case .arc: "company.thebrowser.Browser"
+        case .chromium: "org.chromium.Chromium"
+        }
+    }
+    func hosts(in support: URL) -> URL {
+        let profile: String
+        switch self {
+        case .chrome, .arc: profile = "Google/Chrome"
+        case .edge: profile = "Microsoft Edge"
+        case .brave: profile = "BraveSoftware/Brave-Browser"
+        case .chromium: profile = "Chromium"
+        }
+        return support.appendingPathComponent(profile + "/NativeMessagingHosts", isDirectory: true)
+    }
+
+    @MainActor static var installed: [CreatorBrowser] {
+        allCases.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundleID) != nil }
+    }
+    static func select(_ name: String?, from available: [CreatorBrowser]) -> CreatorBrowser? {
+        if let name, let choice = CreatorBrowser(rawValue: name), available.contains(choice) { return choice }
+        return allCases.first(where: available.contains)
+    }
+    @MainActor static func open(_ urls: [URL], video: Bool) async throws {
+        let name = UserDefaults.standard.string(forKey: preference)
+        guard let browser = select(name, from: installed),
+              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleID) else {
+            throw StudioError("请安装 Chrome、Edge、Brave、Arc 或 Chromium 并加载漫格扩展，或保存后手动上传。")
+        }
+        try CreatorHost.register(browser: browser, video: video)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        _ = try await NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: config)
+    }
+}
+
 enum CreatorPlatform: String, CaseIterable, Codable {
     case douyin, kuaishou
 
@@ -108,15 +151,8 @@ struct CreatorExport {
     }
 
     @MainActor func send(phase: (String) -> Void, confirmed: (CreatorPlatform) -> Void) async throws {
-        let workspace = NSWorkspace.shared
-        guard let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
-            throw StudioError("请先安装 Google Chrome 并加载漫格扩展。")
-        }
-        try CreatorHost.register()
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        phase("正在连接 Chrome 扩展…")
-        _ = try await workspace.open(urls, withApplicationAt: chrome, configuration: configuration)
+        phase("正在连接浏览器扩展…")
+        try await CreatorBrowser.open(urls, video: false)
         try await waitForResults(phase: phase, confirmed: confirmed)
     }
 
@@ -140,7 +176,7 @@ struct CreatorExport {
                         errors.append(site.title + "：" + result)
                     }
                 } else if !connected && elapsed > .seconds(20) {
-                    errors.append(site.title + "未连接。请加载或更新 Chrome 扩展并允许访问该平台。")
+                    errors.append(site.title + "未连接。请加载或更新漫格扩展并允许访问该平台。")
                 } else if elapsed > .seconds(210) {
                     errors.append(site.title + "未返回结果，请先到网页核对。")
                 } else {
@@ -169,16 +205,20 @@ enum CreatorHost {
 
     static var extensionFolders: [URL] {
         guard let bundled = Bundle.main.url(forResource: "DouyinImport", withExtension: nil) else { return [] }
-        // A developer may already have the unpacked workspace copy loaded.
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("DouyinImport", isDirectory: true)
-        let fm = FileManager.default
-        let files = ["manifest.json", "handoff.js", "open.js", "upload.js", "video.js", "video-input.js", "import.js", "import.html"]
-        let matches = files.allSatisfy {
-            fm.contentsEqual(atPath: source.appendingPathComponent($0).path,
-                             andPath: bundled.appendingPathComponent($0).path)
-        }
-        return matches ? [source, bundled] : [bundled]
+        #if DEBUG
+            // A developer may already have the unpacked workspace copy loaded.
+            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("DouyinImport", isDirectory: true)
+            let fm = FileManager.default
+            let files = ["manifest.json", "base64.js", "handoff.js", "open.js", "upload.js", "video.js", "video-input.js", "import.js", "import.html"]
+            let matches = files.allSatisfy {
+                fm.contentsEqual(atPath: source.appendingPathComponent($0).path,
+                                 andPath: bundled.appendingPathComponent($0).path)
+            }
+            return matches ? [source, bundled] : [bundled]
+        #else
+            return [bundled]
+        #endif
     }
 
     // Chrome derives an unpacked extension's ID from its absolute install path.
@@ -189,13 +229,14 @@ enum CreatorHost {
         return "chrome-extension://" + String(id) + "/"
     }
 
-    static func register(video: Bool = false) throws {
+    static func register(browser: CreatorBrowser, video: Bool, support: URL = .applicationSupportDirectory,
+                         folders: [URL] = extensionFolders, executable: URL? = Bundle.main.executableURL) throws {
         let name = video ? "local.mangastudio.film" : Self.name
-        let origins = extensionFolders.map(origin)
-        guard !origins.isEmpty, let executable = Bundle.main.executableURL else {
-            throw StudioError("未找到随漫格安装的 Chrome 扩展。")
+        let origins = folders.map(origin)
+        guard !origins.isEmpty, let executable else {
+            throw StudioError("未找到随漫格安装的浏览器扩展。")
         }
-        let hosts = URL.applicationSupportDirectory.appendingPathComponent("Google/Chrome/NativeMessagingHosts")
+        let hosts = browser.hosts(in: support)
         try FileManager.default.createDirectory(at: hosts, withIntermediateDirectories: true)
         let manifest: [String: Any] = [
             "name": name, "description": video ? "漫格视频导入" : "漫格图文导入", "path": executable.path,
@@ -210,7 +251,7 @@ enum CreatorHost {
             var data = Data()
             while data.count < size {
                 guard let part = try handle.read(upToCount: size - data.count), !part.isEmpty else {
-                    throw StudioError("Chrome 已断开连接。")
+                    throw StudioError("浏览器已断开连接。")
                 }
                 data.append(part)
             }
@@ -254,7 +295,7 @@ enum CreatorHost {
         }
         let (folder, ticket) = try claim(request, root: root)
         let result = folder.appendingPathComponent("result")
-        var status = "Chrome 扩展已断开，请先检查创作页面，避免重复上传。"
+        var status = "浏览器扩展已断开，请先检查创作页面，避免重复上传。"
         defer { try? Data(status.utf8).write(to: result, options: .atomic) }
         func expect(_ command: String) throws {
             let message = try read(input)

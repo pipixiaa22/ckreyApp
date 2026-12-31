@@ -74,7 +74,7 @@ async function receiveFilm(request, directory, meta) {
     while (size < meta.size) {
       const part = await request("next/" + index);
       if (part.index !== index || typeof part.bytes !== "string") throw Error("视频分块顺序错误。");
-      const bytes = Uint8Array.fromBase64(part.bytes);
+      const bytes = decodeBytes(part.bytes);
       if (bytes.length < 1 || bytes.length > 524288 || size + bytes.length > meta.size) throw Error("视频分块大小错误。");
       await writer.write(bytes);
       digests.push(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
@@ -87,17 +87,47 @@ async function receiveFilm(request, directory, meta) {
     await writer.abort().catch(() => {});
     throw error;
   }
+  await verifyFilm(request, digests, size);
+  const file = await handle.getFile();
+  if (file.size !== size) throw Error("文件校验失败。");
+  return file.type === "video/mp4" ? file : new File([file], meta.name, {type:"video/mp4"});
+}
+
+// JSON-only extension messaging cannot transport a File. Forward one
+// numbered chunk at a time to the original isolated world. Only its digest
+// and length come back; the host verifies them before delivery is authorized.
+async function receiveJSONFilm(request, tell, meta, isClosed, reason) {
+  let index = 0, size = 0;
+  const digests = [];
+  while (size < meta.size) {
+    const part = await request("next/" + index);
+    if (part.index !== index || typeof part.bytes !== "string" || part.bytes.length > 699052)
+      throw Error("视频分块顺序或大小错误。");
+    const receipt = await tell("part", {meta, part});
+    if (receipt?.error) throw Error(reason(receipt.error));
+    if (isClosed() || receipt?.index !== index || !Number.isSafeInteger(receipt.length) ||
+        receipt.length < 1 || receipt.length > 524288 || typeof receipt.digest !== "string")
+      throw Error("浏览器未确认视频分块。");
+    const digest = decodeBytes(receipt.digest);
+    if (digest.length !== 32) throw Error("分块校验失败。");
+    digests.push(digest);
+    size += receipt.length;
+    ++index;
+    if (size > meta.size || part.last !== (size === meta.size)) throw Error("成片长度不符。");
+  }
+  await verifyFilm(request, digests, size);
+}
+
+async function verifyFilm(request, digests, size) {
   const hashes = new Uint8Array(digests.length * 32);
   digests.forEach((digest, i) => hashes.set(digest, i * 32));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hashes)).toBase64();
-  const file = await handle.getFile();
-  if (file.size !== size || !(await request("verify/" + size + "/" + digest)).send) throw Error("文件校验失败。");
-  return file.type === "video/mp4" ? file : new File([file], meta.name, {type:"video/mp4"});
+  const digest = encodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256", hashes)));
+  if (!(await request("verify/" + size + "/" + digest)).send) throw Error("文件校验失败。");
 }
 
 async function importFilm(site, tabId, documentId, film) {
   const port = chrome.runtime.connectNative("local.mangastudio.film");
-  let pending, closed = false, directory, name, sent = false, complete = false;
+  let pending, closed = false, directory, name, sent = false, complete = false, json = false;
   port.onDisconnect.addListener(() => {
     closed = true;
     pending?.reject(Error(chrome.runtime.lastError?.message || "漫格已断开。"));
@@ -117,19 +147,19 @@ async function importFilm(site, tabId, documentId, film) {
     occupied:"已有文件或草稿，请检查上传页。", ambiguous:"检测到多个视频入口，请手动选择。",
     duration:"视频超出当前页面时长限制。", resolution:"视频分辨率未达到当前页面要求。",
     size:"成片超过平台当前大小限制。", format:"平台不支持当前视频规格。",
-    legacy:"请使用 Chrome 148 或更新版本，并重新加载漫格扩展。",
+    invalid:"浏览器未收到完整视频，请重新加载漫格扩展。",
     failed:"平台报告上传失败，请检查创作者页面。"
   })[code] || "未找到可用的视频上传入口，请检查登录状态或手动上传。";
   try {
     const meta = await request("film/" + site + "/" + film);
     if (meta.protocolVersion !== 1 || meta.kind !== "video") throw Error("请更新漫格和浏览器扩展。");
-    directory = await filmDirectory();
     let state = "waiting";
     for (let i = 0; i < 54 && state === "waiting"; i++) {
       await filmDelay(700);
       state = await tell("probe", {meta, probe:new File([], "probe.mp4")});
     }
-    if (state !== "ok") throw Error(reason(state));
+    json = state === "json";
+    if (!json && state !== "ok") throw Error(reason(state));
     let reply = await request("ready/1");
     while (reply.waiting) {
       await filmDelay(650);
@@ -138,12 +168,17 @@ async function importFilm(site, tabId, documentId, film) {
     if (!Number.isSafeInteger(reply.size) || reply.size <= 0 || !/^Manga-[0-9A-F]{8}\.mp4$/.test(reply.name))
       throw Error("导出信息无效。");
     Object.assign(meta, reply);
-    const quota = await navigator.storage.estimate();
-    if (quota.quota - quota.usage < meta.size + 1048576) throw Error("Chrome 暂存空间不足，请先保存后手动上传。");
+    if (!json) {
+      directory = await filmDirectory();
+      const quota = await navigator.storage.estimate();
+      if (quota.quota - quota.usage < meta.size + 1048576) throw Error("浏览器暂存空间不足，请先保存后手动上传。");
+    }
     if (filmBusy.has(meta.name)) throw Error("视频文件正在使用。");
     name = meta.name;
     filmBusy.add(name);
-    const file = await receiveFilm(request, directory, meta);
+    let file;
+    if (json) await receiveJSONFilm(request, tell, meta, () => closed, reason);
+    else file = await receiveFilm(request, directory, meta);
     const result = await tell("deliver", {meta, file});
     if (result !== "sent") throw Error(reason(result));
     sent = true;
@@ -163,11 +198,12 @@ async function importFilm(site, tabId, documentId, film) {
   } catch (error) {
     if (!closed) port.postMessage("error/" + String(error.message).slice(0, 160));
   } finally {
+    if (json && name && !sent) await tell("discard", {}).catch(() => {});
     if (directory && name) {
       // An editor can still be reading a File after the tab stopped replying.
       // Retain that one until expiry, never drop a file from an active upload.
       if (complete || !sent) await directory.removeEntry(name).catch(() => {});
-      filmBusy.delete(name);
     }
+    if (name) filmBusy.delete(name);
   }
 }

@@ -971,3 +971,49 @@ Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = com
 窗口复测 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和追加 `--reduced`，另跑 `--recovery`，共 13 组通过。早期一次隔离压力进程在写出 ok 后卡在 AppKit 退出循环，采样后仅终止该测试进程。窗口脚本改为先返回当前主线程任务再请求退出。首次窗口回归的同步移动断言早于后台写入完成，改为等待真实事务，并同时核对界面和数据库，完整复测通过。
 
 未测网络挂载、设备突然拔出、真实断电、Intel、macOS 15 真机、真实付费配音和平台上传。异常退出在独立测试目录和偏好域内直接退出进程模拟，恢复只覆盖最近已落库的作品和页面。没有改变 .sbe 格式。
+
+## F03 · 多页 PDF、CBZ、SRT 与浏览器兼容性
+
+2027-01-01（本机时间），Apple M5 / 16 GB / macOS 27.2，改前 `b1438f8`。本地输出方式独立于图片编码，静态页支持单页和自选顺序。按原图逐页加载、复用 FrameDesign 和 Renderer，将合成结果写入逐页设置 MediaBox 的 CGPDFContext。PDF 尺寸用每输出像素一个点，文字不可选取，遮挡下的原图不会作为独立对象进入 PDF。CBZ 与 .sbe 共用 libarchive 顺序写入器，按输出顺序从 001 编号，可附 ComicInfo.xml。两者都先完成临时文件再交付。
+
+本地 MP4 可选择一起输出 UTF-8 SRT，字幕使用编译后的 FilmPlan 发言起止与显示原文，不含读音替换。按 48 kHz 采样整数舍入，每条互不重叠。若时间精度不足以保证误差 ≤1 ms，会在编码前提示。覆盖字幕须单独确认。成片提交失败时恢复旧字幕，平台临时副本及仅重试交接不带字幕。两次文件改名之间的突然断电不在回滚保证内。
+
+原扩展除 Base64 还依赖 File 直接传递。[Chrome 扩展消息说明](https://developer.chrome.com/blog/structured-clone-messaging)说明低于 148 走 JSON。保留支持结构化克隆时的浏览器私有暂存路径，旧版把每个 512 KiB 分块发往原始文档的隔离脚本，使用 Blob 分段存放，只回传序号、长度和校验值。主机完成整体验证并再次核对账号与上传入口后才交给网页。兼容编码分段边界是 3 的倍数。开发目录对比限定在 DEBUG，Release 只认应用内扩展。按选中的浏览器写原生消息清单，优先 Chrome。目录参照 [Edge 原生消息文档](https://learn.microsoft.com/en-us/microsoft-edge/extensions-chromium/developer-guide/native-messaging)与 [macOS 浏览器目录对照](https://github.com/AdguardTeam/CompatibilityIssues/blob/master/mac/browsers.json)，Arc 使用 Chrome 目录。
+
+文件包括 Studio/ 下新增的 PublicationExport.swift、FilmSubtitles.swift，以及 Archive、CreatorExport、DebugWorkflow、Export、ExportDestination、FilmDelivery、FilmExport、FilmExportSheet、FilmTransfer（均为 .swift）。Tests/ 新增 PublishingChecks.swift，更新 Checks.swift、ExportPlanTests.swift、FilmAdvancedChecks.swift、film_chrome.mjs。DouyinImport/ 新增 base64.js，更新 manifest.json、open.js、import.html、import.js、upload.js、video.js、video-input.js。同步 README.md。
+
+### 浏览器对照
+
+先构建 Debug。使用 `node Tests/film_chrome.mjs` 的三种模式，各独立运行 3 轮。可通过 `FILM_BROWSER_MODE=native`、`base64` 或 `json` 单独指定。每轮为临时副本和全新配置，页面导航在本机拦截，未登录或向外上传。base64 模式在测试副本删除两个 Uint8Array 原生方法，json 模式还移除结构化克隆声明。另用 [Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing) 138.0.7204.183 和未改写的真实扩展执行 `FILM_BROWSER_DIR=<含 Chrome for Testing 与 puppeteer-core 的目录> FILM_BROWSER_MODE=legacy node Tests/film_chrome.mjs`。该版本没有原生 Base64，实测走 JSON。旧版驱动初次加载接口不支持，改用测试浏览器的命令行加载和扩展后台会话，未改系统浏览器。
+
+下表合并每轮抖音、快手两站同体积样本（6 个），单位为秒，报中位数 / P95。文件为稀疏传输样本，校验传输完整性，实际成片另用原生测试验证。
+
+| 环境 | 50 MB | 500 MB | 1000 MB |
+| --- | ---: | ---: | ---: |
+| 改前 Chrome 159.0.8154.112 | 2.440 / 2.480 | 5.500 / 5.520 | 8.855 / 8.890 |
+| 改后同版原生 | 2.300 / 2.450 | 5.420 / 5.520 | 8.875 / 8.910 |
+| 同版禁用原生 Base64 | 2.445 / 2.510 | 6.265 / 7.720 | 10.340 / 10.830 |
+| 同版禁用原生 Base64 与文件消息 | 2.485 / 2.580 | 6.890 / 7.110 | 11.860 / 12.870 |
+| Chrome 138 实际旧版 | 3.400 / 3.430 | 12.270 / 12.670 | 22.270 / 23.270 |
+
+改前 39 项、改后 4 组共 156 项视频场景通过。每轮另测平台拒绝、取消、切账号、已有草稿、未登录、时长限制、页面刷新。各次验证文件名、类型、大小、首尾字节、交接次数和扩展暂存目录清理。改后 12 轮图片分块均逐字节通过。兼容通道更慢，改后主机 RSS 采样最大 16.02 MiB，JSON 模式浏览器自行管理 Blob 的峰值可能更高，单渲染进程观测额外 RSS 最大 214.61 MiB，单轮浏览器配置目录增长峰值 1763.5 MiB。并非整个浏览器的内存总量。
+
+### 出版物与全量回归
+
+同机 Swift -O 整模块优化，先执行 `FILM_PREPARE=1 Scripts/film-benchmark.sh` 编译，再对每个格式用 `BOOK_OUTPUT=pdf .build/film-checks "$(mktemp -d "$PWD/.build/pub.XXXXXXXX")" --publication-benchmark`，把 pdf 依次替换成 png、cbz、srt。每项 3 个独立进程，取中位数 / 最近秩 P95。图片和出版物取十二页示例的 8、2、5、1、3、4、6、7、9–12，双线相框、题注、60% 尺寸。计时从素材入库后开始，峰值为 25 ms 间隔采样的进程占用，短任务可能低估。SRT 包含编译时间线，不计视频编码。三种新格式没有改前耗时。
+
+| 项目 | 改前耗时（ms） | 改后耗时（ms） | 改后占用峰值（MiB） |
+| --- | ---: | ---: | ---: |
+| 分页 PNG | 94.619 / 95.391 | 96.522 / 96.712 | 39.407 / 40.610 |
+| PDF | 不支持 | 243.106 / 254.089 | 20.595 / 20.954 |
+| CBZ（PNG） | 不支持 | 227.763 / 230.609 | 22.579 / 22.610 |
+| SRT | 不支持 | 0.425 / 0.512 | 6.094 / 6.157 |
+| 冷启动首帧 | 264.96 / 557.65 | 265.08 / 561.12 | — |
+
+改前分页 PNG 峰值 35.704 / 38.923 MiB。分页耗时中位数增加 1.903 ms。额外用 Python zipfile 验证 3 轮 CRC 和顺序，36 页在改前 PNG、改后 PNG 与 CBZ 内逐字节相同。PDFKit 检查 12 页及各页尺寸，回绘与原图最大单页 MAE 为 0。另测不同尺寸、单页、JPEG、WebP、可选元数据、拒绝视频页与中途取消。12 镜头、14 句 SRT 顺序正确，最大时间误差 0.4792 ms。验证未获覆盖许可或 MP4 提交失败时保留旧字幕，以及平台副本不含 SRT。
+
+通过 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`SBE_LEGACY_ROOT=<旧版根目录> Scripts/test.sh -O`。Qt 正常重开 31 份兼容工程并拒绝 2 份 v3 归档，独立核对 160 帧视频顺序。两个新增 Studio 文件均在 Debug arm64、Release arm64 和 x86_64 的 SwiftFileList 中，工程的同步目录及命令行 Studio/*.swift 和 Tests/*.swift 通配符已覆盖，不需要手改工程文件。Release 扩展逐文件核对一致，可执行文件未包含 CreatorExport.swift 的工作区绝对路径。
+
+初次回归发现下拉菜单改变了拼长图的直接操作，改成与工作台一致的分段控件，实点 PNG、拼长图、多页 PDF 和 CBZ。最终 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`、`--recovery` 以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规及追加 `--reduced`，13 组通过。首帧以 `python3 Tests/startup.py` 各 3 次、每次 5 个进程合并计算。
+
+未用真实账号、线上创作者页面、Edge/Brave/Arc 实机、第三方电子书阅读器、印刷设备、Intel 或 macOS 15 真机复测。各浏览器目录与清单权限在临时目录验证。没有实际发布、付费配音或更改个人浏览器配置。

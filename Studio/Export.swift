@@ -125,6 +125,21 @@ struct FrameGeometry {
     var border: CGFloat, inset: CGFloat, font: CGFloat
 }
 
+struct CreatorBrowserPicker: View {
+    @AppStorage(CreatorBrowser.preference) private var preferred = CreatorBrowser.chrome.rawValue
+    @State private var browsers = CreatorBrowser.installed
+
+    var body: some View {
+        if let selected = CreatorBrowser.select(preferred, from: browsers) {
+            Picker("浏览器", selection: Binding(get: { selected.rawValue }, set: { preferred = $0 })) {
+                ForEach(browsers, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+            }.fixedSize().help("请在所选浏览器中加载漫格扩展并确认账号")
+        } else {
+            Text("未找到兼容浏览器，请保存后手动上传。").font(.caption).foregroundStyle(.orange)
+        }
+    }
+}
+
 struct ExportSheet: View {
     let studio: Studio
     @ObservedObject private var fonts = FontCatalog.shared
@@ -149,10 +164,30 @@ struct ExportSheet: View {
     @State private var editingOrder = false
     @State private var transferPhase: String?
     @State private var usePageNames = false
-    @State private var joinPages = false
+    private enum Layout: Hashable {
+        case images, strip, book(PublicationFormat)
+    }
+    private var layouts: [Layout] {
+        canJoin ? [.images, .strip, .book(.pdf), .book(.cbz)] : [.images, .book(.pdf), .book(.cbz)]
+    }
+    @State private var layout = Layout.images
+    @State private var metadata = true
+    private var canPublish: Bool { !toPlatform && !hasMovies && plan.count > 0 }
+    private var publicationFormat: PublicationFormat? {
+        if canPublish, case .book(let value) = layout { return value }
+        return nil
+    }
+    private var separateFiles: Bool { multiple && !joined && publicationFormat == nil }
+    private var fileExtension: String { publicationFormat?.rawValue ?? format.ext }
+    private var actionTitle: String {
+        if checking { return "检查中…" }
+        if let publicationFormat { return "导出 " + publicationFormat.rawValue.uppercased() }
+        if joined { return "导出长图" }
+        return studio.publication.multi ? "导出 \(plan.count) 页" : "导出"
+    }
     @State private var strip = StripOptions()
-    private var canJoin: Bool { !toPlatform && multiple && !hasMovies }
-    private var joined: Bool { joinPages && canJoin }
+    private var canJoin: Bool { canPublish && multiple }
+    private var joined: Bool { layout == .strip && canJoin }
     @State private var directory = ExportDestination.defaultFolder.path
     private var selected: [PublicationPage] {
         (try? studio.publication.pagesForExport(ids: plan.orderedIDs)) ?? []
@@ -231,11 +266,12 @@ struct ExportSheet: View {
                         NSWorkspace.shared.activateFileViewerSelecting([folder])
                     }
                 } label: {
-                    Label("Chrome 扩展", systemImage: "puzzlepiece.extension")
+                    Label("浏览器扩展", systemImage: "puzzlepiece.extension")
                 }
                 .buttonStyle(.link).font(.caption)
-                .help("在 Chrome 扩展管理页选择「加载未打包的扩展程序」，选取此文件夹。")
+                .help("在 浏览器扩展管理页选择「加载未打包的扩展程序」，选取此文件夹。")
             }
+            CreatorBrowserPicker().frame(maxWidth: .infinity, alignment: .leading)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(CreatorPlatform.allCases, id: \.self) { site in
                     let chosen = platforms.contains(site)
@@ -351,18 +387,32 @@ struct ExportSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 11) {
                             if studio.publication.multi { scopeControls }
-                            if canJoin {
-                                Picker("输出方式", selection: $joinPages) {
-                                    Text("分页输出").tag(false)
-                                    Text("拼成长图").tag(true)
-                                }.pickerStyle(.segmented).labelsHidden()
+                            if canPublish {
+                                StudioTabs(title: "输出方式", options: layouts, selection: $layout) { option in
+                                    switch option {
+                                    case .images: multiple ? "分页输出" : "单张图片"
+                                    case .strip: "拼成长图"
+                                    case .book(.pdf): "多页 PDF"
+                                    case .book(.cbz): "打包为 CBZ"
+                                    }
+                                }
                                 if joined { StripControls(options: $strip) }
+                                if publicationFormat == .cbz {
+                                    Toggle("包含 ComicInfo.xml", isOn: $metadata)
+                                        .help("记录作品标题和总页数，图片按输出顺序编号")
+                                }
+                                if publicationFormat == .pdf {
+                                    Text("每页按输出尺寸合成图片，保留相框和遮挡，文字不可单独选取。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
-                            StudioTabs(
-                                title: multiple && hasMovies && hasPhotos ? "图片" : "格式", options: choices,
-                                selection: $format, showsTitle: true
-                            ) { $0.rawValue }
-                            if format == .jpeg { ValueRow("质量", $quality, 10...100, unit: "%") }
+                            if publicationFormat != .pdf {
+                                StudioTabs(
+                                    title: multiple && hasMovies && hasPhotos ? "图片" : "格式", options: choices,
+                                    selection: $format, showsTitle: true
+                                ) { $0.rawValue }
+                                if format == .jpeg { ValueRow("质量", $quality, 10...100, unit: "%") }
+                            }
                             if !joined || strip.mode != .custom { sizeAndOrder }
                             Divider()
                             Text("相框").font(.headline)
@@ -443,7 +493,7 @@ struct ExportSheet: View {
                         studio.sheet = nil
                     }.keyboardShortcut(.cancelAction)
                     Button(
-                        checking ? "检查中…" : (joined ? "导出长图" : studio.publication.multi ? "导出 \(plan.count) 页" : "导出"),
+                        actionTitle,
                         action: checkAndSave
                     )
                     .disabled(invalid).keyboardShortcut(.defaultAction)
@@ -465,14 +515,15 @@ struct ExportSheet: View {
         }
         .onChange(of: toPlatform) { _, enabled in
             error = ""
-            if enabled { joinPages = false }
+            if enabled { layout = .images }
             if enabled && !multiple && format == .movie { format = .png }
         }
         .onChange(of: format) { error = "" }
+        .onChange(of: layout) { error = "" }
         .onChange(of: plan.orderedIDs) { _, _ in
             error = ""
             previewError = ""
-            if !canJoin { joinPages = false }
+            if !canPublish || (layout == .strip && !canJoin) { layout = .images }
             if !choices.contains(format) { format = choices.first ?? .png }
             if !multiple, let page = selected.first {
                 if movie && !toPlatform { format = .movie }
@@ -604,17 +655,17 @@ struct ExportSheet: View {
 
     private var destinationFields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if multiple && !joined {
+            if separateFiles {
                 StudioTabs(title: "命名", options: [false, true], selection: $usePageNames, showsTitle: true) {
                     $0 ? "保留页名" : "名称 + 序号"
                 }
             }
             HStack(spacing: 8) {
-                let label = multiple && !joined && usePageNames ? "文件夹" : "文件名"
+                let label = separateFiles && usePageNames ? "文件夹" : "文件名"
                 Text(label).frame(width: 44, alignment: .leading)
                 TextField(label, text: multiple ? $seriesName : $singleName)
                     .textFieldStyle(.roundedBorder).accessibilityLabel(label)
-                if !multiple || joined { Text("." + format.ext).foregroundStyle(.secondary).monospaced() }
+                if !separateFiles { Text("." + fileExtension).foregroundStyle(.secondary).monospaced() }
             }
             HStack(spacing: 8) {
                 Text("保存到").frame(width: 44, alignment: .leading)
@@ -623,7 +674,7 @@ struct ExportSheet: View {
                     .accessibilityLabel("保存到")
                 Button("选择…", action: chooseDirectory).help("选择导出文件夹")
             }
-            if multiple, !joined, let first = selected.first, let stem = try? ExportDestination.stem(seriesName) {
+            if separateFiles, let first = selected.first, let stem = try? ExportDestination.stem(seriesName) {
                 let file = BatchExport.filename(
                     first, number: 1, count: plan.count,
                     prefix: usePageNames ? nil : stem, format: format)
@@ -695,7 +746,10 @@ struct ExportSheet: View {
             self.error = error.localizedDescription; return
         }
         let combined = joined ? strip : nil
-        let batch = pages.multi && combined == nil
+        let publication = publicationFormat.map {
+            PublicationExport(format: $0, images: format, quality: quality / 100, includeMetadata: metadata)
+        }
+        let batch = pages.multi && combined == nil && publication == nil
         let numbers = studio.publication.pageNumbers
         let provider = studio.provider
         let active = studio.sources
@@ -744,7 +798,7 @@ struct ExportSheet: View {
             return
         }
         let prefix = usePageNames ? nil : destination.stem
-        let target = destination.file(format)
+        let target = publication.map { destination.bookURL($0.format) } ?? destination.file(format)
         let replace = !batch && FileManager.default.fileExists(atPath: target.path)
         if replace {
             guard (try? target.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
@@ -756,6 +810,12 @@ struct ExportSheet: View {
         }
         runExport {
             let worker = Task.detached(priority: .userInitiated) {
+                if let publication {
+                    return try await publication.write(pages.pages, numbers: numbers, provider: provider,
+                        style: style, destination: destination, replace: replace, active: active) { value in
+                        await MainActor.run { progress = value }
+                    }
+                }
                 if let combined {
                     return try await combined.write(pages.pages, numbers: numbers, provider: provider, style: style,
                         format: chosen, quality: q, destination: destination, replace: replace, active: active) { value in
@@ -797,7 +857,7 @@ struct ExportSheet: View {
                 studio.sheet = nil
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
-                else if transferPhase != nil { self.error = "已停止等待。请在 Chrome 中确认是否已上传，再决定是否重试。" }
+                else if transferPhase != nil { self.error = "已停止等待。请在 浏览器中确认是否已上传，再决定是否重试。" }
             }
             studio.busy = nil
             transferPhase = nil

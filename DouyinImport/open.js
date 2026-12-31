@@ -1,5 +1,5 @@
 "use strict";
-importScripts("upload.js", "video.js");
+importScripts("base64.js", "upload.js", "video.js");
 
 chrome.action.onClicked.addListener(() => {
   chrome.tabs.create({url: chrome.runtime.getURL("import.html")});

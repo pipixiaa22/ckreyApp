@@ -82,40 +82,64 @@ struct Portable {
         let json = try JSONSerialization.data(withJSONObject: meta, options: .sortedKeys)
         guard json.count <= Self.maxManifest else { throw StudioError("工程描述文件过大") }
         try atomicOutput(url) { tmp in
-            guard let zip = archive_write_new() else { throw StudioError("无法创建工程文件") }
-            defer { archive_write_free(zip) }
-            guard archive_write_set_format_zip(zip) == 0, archive_write_set_options(zip, "zip:compression=store") == 0,
-                archive_write_open_filename(zip, tmp.path) == 0
-            else { throw StudioError("无法写入工程压缩包") }
-            func begin(_ name: String, _ size: Int64) throws {
-                guard let e = archive_entry_new() else { throw StudioError("创建素材条目失败") }
-                defer { archive_entry_free(e) }
-                archive_entry_set_filetype(e, 0o100000)
-                archive_entry_set_perm(e, 0o600)
-                archive_entry_set_size(e, size)
-                archive_entry_set_pathname(e, name)
-                guard archive_write_header(zip, e) == 0 else { throw StudioError("写入工程条目失败") }
-            }
-            func append(_ data: Data) throws {
-                let count = data.withUnsafeBytes { archive_write_data(zip, $0.baseAddress, $0.count) }
-                guard count == data.count else { throw StudioError("写入素材失败，请检查剩余空间") }
-            }
-            try begin("project.json", Int64(json.count))
-            try append(json)
+            let zip = try ZIPWriter(tmp)
+            try zip.add("project.json", data: json)
             for ref in publication.refs.sorted(by: { $0.asset < $1.asset }) {
-                let file = try FileHandle(forReadingFrom: store.url(ref))
-                defer { try? file.close() }
-                let length = try file.seekToEnd()
-                try file.seek(toOffset: 0)
-                try begin("assets/" + ref.asset, Int64(length))
-                while let bytes = try file.read(upToCount: 1024 * 1024), !bytes.isEmpty {
-                    try Task.checkCancellation()
-                    try append(bytes)
-                }
-                guard try file.offset() == length else { throw StudioError("素材不完整") }
+                try zip.add("assets/" + ref.asset, file: store.url(ref))
             }
-            guard archive_write_close(zip) == 0 else { throw StudioError("保存工程失败") }
+            try zip.close()
         }
+    }
+}
+
+/// Single-owner, ordered archive for portable projects and CBZ. Entries
+/// are always regular files with generated relative names, compressed once
+/// by their own image/audio codec. A failed archive is never published.
+final class ZIPWriter {
+    private let zip: OpaquePointer
+    init(_ url: URL) throws {
+        guard let handle = archive_write_new() else { throw StudioError("无法创建压缩包") }
+        guard archive_write_set_format_zip(handle) == 0,
+              archive_write_set_options(handle, "zip:compression=store") == 0,
+              archive_write_open_filename(handle, url.path) == 0 else {
+            archive_write_free(handle)
+            throw StudioError("无法写入压缩包")
+        }
+        zip = handle
+    }
+    deinit { archive_write_free(zip) }
+    private func begin(_ name: String, length: Int64) throws {
+        try Task.checkCancellation()
+        guard let entry = archive_entry_new() else { throw StudioError("创建压缩条目失败") }
+        defer { archive_entry_free(entry) }
+        archive_entry_set_filetype(entry, 0o100000)
+        archive_entry_set_perm(entry, 0o600)
+        archive_entry_set_size(entry, length)
+        archive_entry_set_pathname(entry, name)
+        guard archive_write_header(zip, entry) == 0 else { throw StudioError("写入压缩条目失败") }
+    }
+    private func append(_ data: Data) throws {
+        let count = data.withUnsafeBytes { archive_write_data(zip, $0.baseAddress, $0.count) }
+        guard count == data.count else { throw StudioError("写入失败，请检查剩余空间") }
+    }
+    func add(_ name: String, data: Data) throws {
+        try begin(name, length: Int64(data.count))
+        try append(data)
+    }
+    func add(_ name: String, file url: URL) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let length = try file.seekToEnd()
+        try file.seek(toOffset: 0)
+        try begin(name, length: Int64(length))
+        while let bytes = try file.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+            try Task.checkCancellation()
+            try append(bytes)
+        }
+        guard try file.offset() == length else { throw StudioError("素材不完整") }
+    }
+    func close() throws {
+        guard archive_write_close(zip) == 0 else { throw StudioError("保存压缩包失败") }
     }
 }
 

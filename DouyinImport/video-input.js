@@ -50,13 +50,55 @@
     return "ok";
   }
 
+  // JSON fallback uses browser-managed Blob parts in this document only.
+  // Never persist a movie under the creator site's origin or post it to the page.
+  let pending, expiry;
+  function discard() {
+    clearTimeout(expiry);
+    pending = undefined;
+  }
+  window.addEventListener("pagehide", discard);
+  async function append(meta, part) {
+    if (!picker || !Number.isSafeInteger(meta.size) || meta.size <= 0 ||
+        !/^Manga-[0-9A-F]{8}\.mp4$/.test(meta.name) ||
+        typeof part.bytes !== "string" || part.bytes.length > 699052) throw Error();
+    if (!pending && part.index === 0) {
+      const status = checkInput(meta);
+      if (status !== "ok") return {error:status};
+      pending = {name:meta.name, total:meta.size, size:0, parts:[]};
+    }
+    const batch = pending;
+    if (!batch || batch.name !== meta.name || batch.total !== meta.size || part.index !== batch.parts.length)
+      throw Error();
+    const bytes = decodeBytes(part.bytes);
+    if (!bytes.length || bytes.length > 524288 || batch.size + bytes.length > meta.size ||
+        part.last !== (batch.size + bytes.length === meta.size)) throw Error();
+    const digest = encodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+    if (pending !== batch) throw Error();
+    batch.parts.push(new Blob([bytes]));
+    batch.size += bytes.length;
+    clearTimeout(expiry);
+    expiry = setTimeout(discard, 90000);
+    return {index:part.index, length:bytes.length, digest};
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || msg?.film !== ticket || delivered) return;
     if (msg.action === "probe") {
-      if (!(msg.probe instanceof File)) { reply("legacy"); return; }
-      reply(checkInput(msg.meta));
+      const status = checkInput(msg.meta);
+      reply(status === "ok" && !(msg.probe instanceof File) ? "json" : status);
+    } else if (msg.action === "part") {
+      append(msg.meta, msg.part).then(reply, () => { discard(); reply("invalid"); });
+      return true;
+    } else if (msg.action === "discard") {
+      discard();
+      reply("discarded");
     } else if (msg.action === "deliver") {
-      if (!picker || !(msg.file instanceof File) || msg.file.type !== "video/mp4" || msg.file.size !== msg.meta.size) {
+      const file = pending && pending.name === msg.meta.name && pending.size === pending.total ?
+        new File(pending.parts, pending.name, {type:"video/mp4"}) : msg.file;
+      discard();
+      if (!picker || !(file instanceof File) || file.name !== msg.meta.name ||
+          file.type !== "video/mp4" || file.size !== msg.meta.size) {
         reply("invalid");
         return;
       }
@@ -64,7 +106,7 @@
       if (status !== "ok") { reply(status); return; }
       delivered = true;
       const data = new DataTransfer();
-      data.items.add(msg.file);
+      data.items.add(file);
       if (picker instanceof HTMLInputElement) {
         picker.files = data.files;
         picker.dispatchEvent(new Event("input", {bubbles:true}));

@@ -314,6 +314,24 @@
                 let expected = try FrameDesign().imageData(render, format: .png, quality: 0.94)
                 try require(try Data(contentsOf: files[i]) == expected, "实际导出成品顺序")
             }
+            for format in [PublicationFormat.pdf, .cbz] {
+                studio.showExport()
+                try await Task.sleep(for: .milliseconds(450))
+                guard let publishing = window.attachedSheet else { throw StudioError("缺少出版面板") }
+                try await press(publishing, x: format == .pdf ? 710 : 789, y: 242)
+                try await capture("publish-" + format.rawValue)
+                try await press(publishing, x: 790, y: 556)
+                for _ in 0..<600 where studio.busy != nil || window.attachedSheet != nil {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let file = destination.appendingPathExtension(format.rawValue)
+                try require(studio.pageIndex == 7 && window.attachedSheet == nil &&
+                    FileManager.default.fileExists(atPath: file.path), "出版面板导出 " + format.rawValue)
+                if format == .pdf {
+                    try require(CGPDFDocument(file as CFURL)?.numberOfPages == 3, "出版面板保留选页")
+                }
+            }
+            print("✓ 导出窗口选页 PDF、CBZ")
             studio.editBubble("模拟文字超出") { b in
                 b.layoutOptions?.growFirst = false
                 b.layoutOptions?.minimumSize = CGFloat(b.font_pt)

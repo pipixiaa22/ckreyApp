@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "漫格 · 图文与视频导入",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "接收漫格导出的图片或视频，导入抖音、快手创作者中心。不会自动发布。",
   "message_serialization": "structured_clone",
   "permissions": ["scripting", "nativeMessaging", "alarms"],
@@ -13,7 +13,7 @@
       "https://creator.douyin.com/creator-micro/content/upload*",
       "https://cp.kuaishou.com/article/publish/video*"
     ],
-    "js": ["video-input.js", "handoff.js"],
+    "js": ["base64.js", "video-input.js", "handoff.js"],
     "run_at": "document_start"
   }]
 }

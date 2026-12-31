@@ -10,6 +10,7 @@ import Foundation
         var sites: Set<CreatorPlatform>
         var local: URL?
         var job: FilmTransfer?
+        var subtitles: FilmSubtitles?
     }
     @Published var progress = FilmProgress(phase: "", fraction: 0)
     @Published var result: String?
@@ -30,9 +31,9 @@ import Foundation
 
     static func groups(
         _ plan: FilmPlan, sites: Set<CreatorPlatform>, local: URL?,
-        rates: [CreatorPlatform: Int], codec: FilmCodec = .h264
+        rates: [CreatorPlatform: Int], codec: FilmCodec = .h264, subtitles: FilmSubtitles? = nil
     ) -> [Output] {
-        var groups: [Output] = local == nil ? [] : [Output(plan: plan, codec: codec, sites: [], local: local)]
+        var groups: [Output] = local == nil ? [] : [Output(plan: plan, codec: codec, sites: [], local: local, subtitles: subtitles)]
         for site in CreatorPlatform.allCases where sites.contains(site) {
             let rate = rates[site] ?? plan.bitrate
             if let i = groups.firstIndex(where: { $0.codec == .h264 && $0.plan.bitrate == rate }) {
@@ -106,7 +107,7 @@ import Foundation
                         }
                         session = try job.prepare(item.sites, plan: item.plan)
                         for site in item.sites { states[site] = "等待扩展连接" }
-                        progress = .init(phase: "检查 Chrome 扩展与视频入口", fraction: 0)
+                        progress = .init(phase: "检查浏览器扩展与视频入口", fraction: 0)
                         do {
                             try await connect(session)
                             try await waitForConnection(session)
@@ -117,7 +118,7 @@ import Foundation
                     guard let url = local ?? job?.movie else { throw StudioError("请至少选择一个导出位置。") }
                     if !retry {
                         let stats = try await FilmExport.write(item.plan, store: store, to: url,
-                            codec: item.codec, platform: !item.sites.isEmpty) { [weak self] value in
+                            codec: item.codec, platform: !item.sites.isEmpty, subtitles: item.subtitles) { [weak self] value in
                             await self?.update(value, index: i, count: outputs.count)
                         }
                         encoded += 1
@@ -128,6 +129,7 @@ import Foundation
                                 stats.limited ? " · 已限幅" : ""))
                         if let local {
                             localURL = local
+                            if item.subtitles != nil { summaries.append("已保存同名 SRT 字幕") }
                             if let job {
                                 // APFS copy-on-write snapshots are independent of
                                 // later saves. The user's original is never leased.

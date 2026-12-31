@@ -141,14 +141,7 @@ struct FilmTransfer: Sendable {
     }
     @MainActor static func open(_ channels: [Channel]) async throws {
         guard !channels.isEmpty else { return }
-        let workspace = NSWorkspace.shared
-        guard let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
-            throw StudioError("请安装 Chrome 并加载漫格扩展，或保存 MP4 后手动上传。")
-        }
-        try CreatorHost.register(video: true)
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
-        _ = try await workspace.open(channels.map(\.url), withApplicationAt: chrome, configuration: config)
+        try await CreatorBrowser.open(channels.map(\.url), video: true)
     }
 
     static func claim(_ request: String, base: URL) throws -> (Channel, Ticket) {

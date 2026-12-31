@@ -21,7 +21,7 @@ struct ExportDestination {
     static func stem(_ input: String) throws -> String {
         var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let ext = (value as NSString).pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "webp", "mp4"].contains(ext) {
+        if ["png", "jpg", "jpeg", "webp", "mp4", "pdf", "cbz"].contains(ext) {
             value = String(value.dropLast(ext.count + 1)).trimmingCharacters(in: .whitespaces)
         }
         let invalid = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
@@ -45,6 +45,7 @@ struct ExportDestination {
     }
 
     func file(_ format: OutputFormat) -> URL { folder.appendingPathComponent(stem + "." + format.ext) }
+    func bookURL(_ format: PublicationFormat) -> URL { folder.appendingPathComponent(stem + "." + format.rawValue) }
 
     func write(
         renderer: Renderer, style: FrameDesign, format: OutputFormat, quality: CGFloat, replace: Bool,
