@@ -17,6 +17,8 @@
 
 单击项目进入编辑器。点左上角「项目库」或按 ⇧⌘O 返回。已有修改会先保存，保存失败时编辑器保留当前内容。返回后可继续浏览刚才的文件夹和搜索结果。
 
+如果在编辑已保存的作品时意外退出，下次启动会在项目库顶部提示「继续编辑」。点击即可打开最近保存的版本，尽量回到中断时的页面。点右侧 × 可忽略提示。尚未保存到项目库的内容无法通过此提示找回。正常返回项目库或退出后不会再提示。
+
 默认项目库在 `~/Library/Application Support/MangaStudio/Projects`，可从首页齿轮打开。备份时请先退出应用，复制整份目录。旧库默认位于 `~/Library/Application Support/Long Weekend Labs/Speech Bubble Editor/Projects`。首次使用 1.5 前请先退出之前的版本，避免两个版本同时操作一个项目库。
 
 ## 把漫画做成一条视频
@@ -239,6 +241,7 @@ Scripts/build.sh Debug
 Scripts/ui-test.sh
 Scripts/ui-test.sh --input
 Scripts/ui-test.sh --navigation
+Scripts/ui-test.sh --recovery
 Scripts/ui-test.sh --workflow
 Scripts/ui-test.sh --workflow --reduced
 Scripts/ui-test.sh --polish
@@ -253,6 +256,8 @@ python3 Tests/startup.py
 原生测试覆盖工程读写、版式、历史、异常输入、图片和视频。本机提供 FFmpeg 时生成视频样本。默认测试使用 Examples/Single 中的三个单页工程和 Examples 中的三页工程，并重新创建十二页样本。窗口测试需要图形桌面，使用独立临时库，完成后退出。默认窗口测试使用示例工程。`--input` 自建两组图层，测量单击响应和画布重绘次数，并检查双击、可见性、连续切换属性和文字焦点。`--navigation` 连续打开和返回三页项目，检查左上角位置、离开时保存的内容和跨栏拖入子文件夹。
 
 `--workflow` 使用十二页示例，检查框选、组内编辑、曲线拖动、模拟组字、竖排光标、字体面板、导出选页和取消。附加 `--reduced` 只在独立 Debug 进程中启用减少动态效果。屏幕锁定时，悬停检查在隔离属性窗内用真实控件布局模拟指针。
+
+`Scripts/ui-test.sh --recovery` 在隔离库内使用三个进程验证异常中断、按页恢复与正常退出。`Scripts/library-benchmark.sh` 建立 200 个项目、1,000 个历史版本，测量缩略图读取、首页滚动和删除时的主线程响应。复用同一版优化构建可加 `--built`。
 
 气泡交互性能可用 `Scripts/bubble-benchmark.sh` 在隔离窗口测量。脚本使用当前架构的 Release 优化并启用测试入口。再次测量同一构建时加 `--built`。加 `MANGA_BUBBLE_CAPTURE=1` 可在单独一轮保存手势中和松手后的画面。[查看测量方法](Studio/DebugBubbleBenchmark.swift)。
 

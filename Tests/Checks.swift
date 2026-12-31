@@ -6,6 +6,12 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
 }
 
 @main struct Checks {
+    @MainActor static func settled(_ studio: Studio) async throws {
+        await studio.catalogTask?.value
+        for _ in 0..<5000 where studio.busy != nil { try await Task.sleep(for: .milliseconds(2)) }
+        try check(studio.busy == nil, "后台操作未完成")
+    }
+
     static func main() async {
         do { try await run() } catch {
             print("✗", error)
@@ -57,6 +63,8 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         try database(root)
         try folderUpgrade(root)
         try await settingsFlow(root)
+        try await libraryConcurrency(root)
+        try await transactionValidation(root)
         try archives(root)
         try invalidData(root)
         try imageChecks(root)
@@ -207,8 +215,12 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         }
         try gallery.encoded().write(to: root.appendingPathComponent("grid.png"))
         if fm.fileExists(atPath: root.appendingPathComponent("old").path) {
-            try check(try lib.migrate(root.appendingPathComponent("old")) == 24)
-            try check(try lib.migrate(root.appendingPathComponent("old")) == 0)
+            let old = root.appendingPathComponent("old", isDirectory: true)
+            let database = old.appendingPathComponent("library.sqlite3")
+            let original = try Data(contentsOf: database)
+            try check(try lib.migrate(old) == 24)
+            try check(try lib.migrate(old) == 0)
+            try check(try Data(contentsOf: database) == original, "只读导入不得更改旧版数据库")
         }
         print("✓ Legacy SBE import, export, round trips and library migration")
     }

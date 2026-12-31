@@ -5,9 +5,16 @@
     @MainActor enum DebugTour {
         static let updateDomain = "MangaStudio.updates." + UUID().uuidString
         static var active = false
+
+        // Return from the current main-actor job before AppKit spins its
+        // termination run loop. Otherwise the shutdown task cannot resume.
+        private static func finishTour() {
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        }
+
         static func start(window: NSWindow, studio: Studio) {
             guard !active, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] != nil,
-                studio.projects.isEmpty
+                studio.projects.isEmpty || ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] != nil
             else { return }
             active = true
             let root = studio.library.root
@@ -38,6 +45,11 @@
                     }
                     NSApp.appearance = NSAppearance(named: .darkAqua)
                     window.setContentSize(.init(width: 1240, height: 800))
+                    if let step = ProcessInfo.processInfo.environment["MANGA_RECOVERY_PHASE"] {
+                        try await checkRecovery(step, studio, capture: capture)
+                        finishTour()
+                        return
+                    }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                         defer { UserDefaults.standard.removePersistentDomain(forName: updateDomain) }
                         studio.showSettings(.updates)
@@ -50,7 +62,7 @@
                         }
                         if case .failed(let reason) = studio.updates.status { throw StudioError(reason) }
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     // Interactive inspection only. Opens the video workspace
@@ -74,44 +86,44 @@
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
                         try await checkShapeTools(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_POLISH_CHECK"] == "1" {
                         try await checkPolish(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_FILM_CHECK"] == "1" {
                         try await checkFilm(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1" {
                         try await bubbleBenchmark(window, studio)
                         guard await studio.save() else { throw StudioError("基准测试工程保存失败") }
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if let scenario = ProcessInfo.processInfo.environment["MANGA_BOOK_BENCH"] {
                         try await bookBenchmark(scenario, window, studio)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_BOOK_CHECK"] == "1" {
                         try await checkWorkflow(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_NAV_CHECK"] == "1" {
                         try await checkNavigation(window, studio)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     // Interactive handoff check. Never initiate an upload from a test launch.
@@ -129,7 +141,7 @@
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_INPUT_CHECK"] == "1" {
                         try await checkInput(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
-                        NSApp.terminate(nil)
+                        finishTour()
                         return
                     }
                     try await capture("home")
@@ -180,13 +192,16 @@
                     let drafts = try studio.library.addFolder("草稿", parent: series)
                     let chapter = try studio.library.addFolder("第二话", parent: drafts)
                     _ = try studio.library.addFolder("已发布", parent: series)
-                    studio.refresh()
+                    studio.loadCatalog()
+                    await studio.waitForCatalog()
                     guard let card = studio.projects.first(where: { $0.pageCount == 3 }) else {
                         throw StudioError("缺少多页项目")
                     }
                     studio.filter = .unfiled
                     studio.moveProject(card, to: chapter)
-                    guard !studio.filtered.contains(where: { $0.id == card.id }) else {
+                    await studio.catalogTask?.value
+                    guard !studio.filtered.contains(where: { $0.id == card.id }),
+                          try studio.library.list().first(where: { $0.id == card.id })?.folder == chapter else {
                         throw StudioError("项目移动失败")
                     }
                     studio.filter = .folder(chapter)
@@ -294,7 +309,7 @@
                     if let sheet = window.attachedSheet { window.endSheet(sheet) }
                     if window.attachedSheet != nil || studio.busy != nil { exit(1) }
                 }
-                NSApp.terminate(nil)
+                finishTour()
             }
         }
     }

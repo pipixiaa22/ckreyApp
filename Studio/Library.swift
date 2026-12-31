@@ -1,5 +1,9 @@
 import Foundation
 import SQLite3
+import ImageIO
+#if DEBUG
+    import os
+#endif
 
 struct Project: Identifiable, Equatable {
     var id = UUID().uuidString
@@ -77,7 +81,10 @@ private final class Database {
             throw StudioError("无法打开项目库 \(path.path)")
         }
         handle = db
-        sqlite3_busy_timeout(db, 10000)
+        #if DEBUG
+            Library.opens.withLock { $0 += 1 }
+        #endif
+        sqlite3_busy_timeout(db, 5000)
         try exec("PRAGMA foreign_keys=ON")
     }
     deinit { sqlite3_close(handle) }
@@ -127,13 +134,64 @@ private final class Database {
     }
 }
 
-// One connection per operation. Serialise writes and defer garbage collection
-// while a project is open: its undo history may reference retired assets.
+// A borrower owns its connection until every row has been copied and the
+// statement has been finalized. Opening an extra reader never holds the pool lock.
+private final class LibraryReaders {
+    private let file: URL
+    private let condition = NSCondition()
+    private var idle = [Database]()
+    private var total = 0
+    private let limit = 3
+
+    init(_ file: URL) { self.file = file }
+
+    private func borrow() throws -> Database {
+        condition.lock()
+        while idle.isEmpty && total == limit { condition.wait() }
+        if let db = idle.popLast() {
+            condition.unlock()
+            return db
+        }
+        total += 1
+        condition.unlock()
+        do { return try Database(file, readOnly: true) }
+        catch {
+            condition.withLock {
+                total -= 1
+                condition.signal()
+            }
+            throw error
+        }
+    }
+    func read<T>(_ body: (Database) throws -> T) throws -> T {
+        let db = try borrow()
+        defer {
+            condition.withLock {
+                idle.append(db)
+                condition.signal()
+            }
+        }
+        return try body(db)
+    }
+    func rows<T>(_ sql: String, _ args: [SQL] = [], _ body: (Row) throws -> T) throws -> [T] {
+        try read { try $0.rows(sql, args, body) }
+    }
+}
+
+// Writers (including backup, checkpoint and garbage collection) share one
+// lock. The old Qt store is never passed through the writable initializer.
 final class Library: @unchecked Sendable {
+    #if DEBUG
+        fileprivate static let opens = OSAllocatedUnfairLock(initialState: 0)
+        static var openCount: Int { opens.withLock { $0 } }
+    #endif
     let root: URL
     let assets: AssetStore
     private let file: URL
     private let writers = NSLock()
+    private let writer: Database
+    private let readers: LibraryReaders
+    let usesWAL: Bool
     static var standardRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MangaStudio/Projects", isDirectory: true)
@@ -147,6 +205,19 @@ final class Library: @unchecked Sendable {
         file = root.appendingPathComponent("library.sqlite3")
         assets = try AssetStore(root.appendingPathComponent("assets", isDirectory: true))
         let db = try Database(file)
+        writer = db
+        readers = LibraryReaders(file)
+        let local = (try? root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        if local {
+            usesWAL = try db.rows("PRAGMA journal_mode=WAL") { $0.string(0) }.first == "wal"
+            if usesWAL { try db.exec("PRAGMA synchronous=NORMAL") }
+        } else {
+            // A removable library may have been copied from a local volume.
+            // Do not rely on shared-memory locking on a network file system.
+            let mode = try db.rows("PRAGMA journal_mode") { $0.string(0) }.first
+            if mode == "wal" { try db.exec("PRAGMA journal_mode=DELETE") }
+            usesWAL = false
+        }
         try db.exec(
             """
             CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY,name TEXT NOT NULL,
@@ -194,12 +265,16 @@ final class Library: @unchecked Sendable {
                 """)
         }
     }
-    private func readDB() throws -> Database { try Database(file, readOnly: true) }
     private func write<T>(_ body: (Database) throws -> T) throws -> T {
-        writers.lock()
-        defer { writers.unlock() }
-        let db = try Database(file)
-        return try db.transaction { try body(db) }
+        try writers.withLock { try writer.transaction { try body(writer) } }
+    }
+
+    func checkpoint() throws {
+        guard usesWAL else { return }
+        try writers.withLock {
+            guard sqlite3_wal_checkpoint_v2(writer.handle, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK
+            else { throw writer.error }
+        }
     }
     private func checked(_ s: String) throws -> String {
         let text = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,9 +295,20 @@ final class Library: @unchecked Sendable {
                 modified: Date(timeIntervalSince1970: $0.double(3)), version: $0.int(4), pageCount: Int($0.int(5)))
         }
     }
-    func list() throws -> [Project] { try projects(readDB()) }
-    func folders() throws -> [Folder] {
-        let rows = try readDB().rows("SELECT id,name,parent FROM folders ORDER BY name") {
+    func list() throws -> [Project] { try readers.read(projects) }
+    func folders() throws -> [Folder] { try readers.read(folders) }
+
+    // Keep folder counts and project membership from the same read snapshot.
+    func catalog() throws -> ([Project], [Folder]) {
+        try readers.read { db in
+            try db.exec("BEGIN")
+            defer { try? db.exec("ROLLBACK") }
+            return try (projects(db), folders(db))
+        }
+    }
+
+    private func folders(_ db: Database) throws -> [Folder] {
+        let rows = try db.rows("SELECT id,name,parent FROM folders ORDER BY name") {
             Folder(id: $0.int(0), name: $0.string(1), parent: $0.optionalInt(2))
         }
         return try Folder.outline(rows)
@@ -310,7 +396,7 @@ final class Library: @unchecked Sendable {
         }
     }
     func history(_ id: String) throws -> [Revision] {
-        try readDB().rows(
+        try readers.rows(
             "SELECT id,saved,kind,CASE WHEN json_valid(document) THEN COALESCE(json_array_length(document,'$.pages'),1) ELSE 1 END FROM versions WHERE project=? ORDER BY id DESC",
             [.string(id)]
         ) {
@@ -320,17 +406,42 @@ final class Library: @unchecked Sendable {
         }
     }
     func previousCover(_ project: Project) throws -> Data? {
-        try readDB().rows(
+        try readers.rows(
             "SELECT thumbnail FROM versions WHERE project=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1",
             [.string(project.id), .int(project.version), .int(project.version)]
         ) { $0.data(0) }.first
     }
 
+    // Re-entering a visible row should not decode its cover again. A new
+    // autosave can replace an existing version with a different modification time.
+    private let thumbnails: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = 160
+        return cache
+    }()
+    private func thumbnailKey(_ version: Int64, _ date: Date) -> NSString {
+        "\(version)-\(date.timeIntervalSinceReferenceDate.bitPattern)" as NSString
+    }
+    func cachedThumbnail(_ version: Int64, modified: Date) -> CGImage? {
+        thumbnails.object(forKey: thumbnailKey(version, modified))
+    }
+    func decodedThumbnail(_ version: Int64, modified: Date) -> CGImage? {
+        if let image = cachedThumbnail(version, modified: modified) { return image }
+        let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 768]
+        guard !Task.isCancelled, let data = try? thumbnail(version),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              !Task.isCancelled else { return nil }
+        thumbnails.setObject(image, forKey: thumbnailKey(version, modified), cost: image.bytesPerRow * image.height)
+        return image
+    }
     func thumbnail(_ version: Int64) throws -> Data {
-        try readDB().rows("SELECT thumbnail FROM versions WHERE id=?", [.int(version)]) { $0.data(0) }.first ?? Data()
+        try readers.rows("SELECT thumbnail FROM versions WHERE id=?", [.int(version)]) { $0.data(0) }.first ?? Data()
     }
     func load(_ id: String, version: Int64? = nil) throws -> Publication {
-        let data = try readDB().rows(
+        let data = try readers.rows(
             "SELECT document FROM versions WHERE project=? AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1",
             [.string(id), .number(version), .number(version)]
         ) { $0.data(0) }.first
@@ -401,7 +512,7 @@ final class Library: @unchecked Sendable {
         let source = Self.legacyRoot.appendingPathComponent("library.sqlite3")
         guard FileManager.default.fileExists(atPath: source.path) else { return 0 }
         let db = try Database(source, readOnly: true)
-        let imported = Set(try readDB().rows("SELECT source FROM migrated") { $0.string(0) })
+        let imported = Set(try readers.rows("SELECT source FROM migrated") { $0.string(0) })
         return try db.rows("SELECT id FROM projects WHERE EXISTS (SELECT 1 FROM versions WHERE project=projects.id)") {
             $0.string(0)
         }
@@ -419,7 +530,7 @@ final class Library: @unchecked Sendable {
         defer { try? old.exec("ROLLBACK") }
         let items = try projects(old)
         let folders = try old.rows("SELECT id,name FROM folders") { ($0.int(0), $0.string(1)) }
-        let imported = Set(try readDB().rows("SELECT source FROM migrated") { $0.string(0) })
+        let imported = Set(try readers.rows("SELECT source FROM migrated") { $0.string(0) })
         var total = 0
         for p in items where !imported.contains(p.id) {
             let versions = try old.rows(
@@ -532,6 +643,7 @@ extension Library {
         guard try self.location(for: destination) == location else {
             throw StudioError("目标位置已发生变化，请重新选择文件夹。")
         }
+        try checkpoint()
         if location.existing { return try Library(root: destination) }
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -562,13 +674,14 @@ extension Library {
     }
 
     private func snapshotDatabase(to url: URL) throws -> [String] {
-        let source = try readDB()
-        defer { withExtendedLifetime(source) {} }
+        // The caller owns the writer lock across this snapshot and asset copy.
         let copy = try Database(url)
-        guard let backup = sqlite3_backup_init(copy.handle, "main", source.handle, "main") else { throw copy.error }
+        guard let backup = sqlite3_backup_init(copy.handle, "main", writer.handle, "main") else { throw copy.error }
         let result = sqlite3_backup_step(backup, -1)
         let finished = sqlite3_backup_finish(backup)
         guard result == SQLITE_DONE, finished == SQLITE_OK else { throw copy.error }
+        // The destination is published by moving the main file alone.
+        try copy.exec("PRAGMA journal_mode=DELETE")
         let checks = try copy.rows("PRAGMA quick_check") { $0.string(0) }
         guard checks == ["ok"] else { throw StudioError("项目库副本未通过完整性校验。") }
         return try copy.rows("SELECT DISTINCT name FROM files") { $0.string(0) }

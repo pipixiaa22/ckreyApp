@@ -201,7 +201,7 @@ private struct FolderRow: View {
             Button("新建子文件夹…") { studio.newFolder(in: folder) }
             Button("重命名…") {
                 if let name = studio.prompt("重命名文件夹", initial: folder.name) {
-                    studio.perform { try studio.library.renameFolder(folder.id, name) }
+                    studio.perform { [id = folder.id] in try $0.renameFolder(id, name) }
                 }
             }
             Button("移除文件夹", role: .destructive) {
@@ -209,8 +209,7 @@ private struct FolderRow: View {
                     ? "直属项目将移到「未分类」，子文件夹及其中的项目会保留并上移一级。同名文件夹会自动添加编号。"
                     : "其中的项目将移至「未分类」。"
                 if studio.confirm("移除“\(folder.name)”？", detail, action: "移除") {
-                    studio.perform {
-                        try studio.library.removeFolder(folder.id)
+                    studio.perform({ [id = folder.id] in try $0.removeFolder(id) }) {
                         if selected { studio.filter = folder.parent.map(ProjectFilter.folder) ?? .all }
                     }
                 }

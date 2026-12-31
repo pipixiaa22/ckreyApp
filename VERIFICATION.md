@@ -937,3 +937,37 @@ Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = com
 最后一次改动后运行 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O`，均无编译警告。独立库 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和追加 `--reduced`，共 12 组通过。再以 `.build/checks "$(mktemp -d "$PWD/.build/pixel.XXXXXXXX")" --film-frame-cache` 连跑 20 轮，每轮 46 组，含第 93 帧 4 组，920 组差异像素均为 0。用本机旧版虚拟环境运行 `python Tests/verify_video.py <单测输出目录>`，160 帧顺序通过。
 
 未覆盖 Intel、macOS 15 真机、外接显示器与蓝牙音频，锁屏状态悬停使用隔离模拟。未做真实付费语音、发布上传、手工 IME 检查或长时高内存压力下的逐帧分析。本项未改存储协议。
+
+## A03 · 本地项目库、后台校验与会话恢复
+
+2027-01-01（本机时间），Apple M5 / 16 GB / macOS 27.2，改前版本 `bc32e83`。旧版每次缩略图读取都新建 SQLite 连接。只复用数据库连接后，列表仍有明显停顿，主要发生在重新创建带菜单的卡片、以及短操作切换全窗禁用状态时。试过整卡 AppKit 重绘，提交图层时反而卡顿，已撤下。最终保留原 SwiftUI 按钮、菜单、封面与跨栏拖动，按可见范围复用卡片，保留上下缓冲，按项目 ID 保持原有卡片，滚动时逐张替换屏外内容。缩略图以版本及修改时间为键，缓存预算 48 MiB。
+
+- 本地可写库启用 WAL、NORMAL 同步级别与 5000 ms 等待。写入、备份和检查点共用串行写连接，最多 3 个只读连接互斥借用。项目和文件夹取同一读事务快照。切库、正常退出执行 TRUNCATE 检查点，备份用 SQLite backup API 并校验。旧 Qt 数据库走独立只读入口。
+- 首页元数据、旧库检测、历史、项目管理与资产清理在后台执行。短时目录写入独立拦截交互，180 ms 后才设置进度状态。新增页面、改名、字体修复和图层粘贴对快照做完整 JSON 校验，完成时复核项目、页和修订。取消、过期与超出 16 MiB 均不提交历史。
+- 每个库分别记录当前已保存项目和页 ID，首页可继续编辑或忽略，正常退出与返回首页清除。三进程窗口测试先在第 8 页模拟异常退出，再启动验证横幅与页 ID，正常退出后第三次启动验证不再提示。
+- 涉及 Studio/ 的 Library、LibraryView、Studio、App、FolderSidebar、FontRepair、LayerClipboard、DebugNavigation、DebugBookBenchmark、DebugTour，Tests/ 的 Checks、LibraryAndSettingsChecks、ClipboardTests、DialogueTests、FontRepairTests、HistoryTests、LayerTests、PublicationTests、WorkflowTests（均为 .swift）。更新 README.md、Scripts/ui-test.sh，新增 `Scripts/library-benchmark.sh`。无 Swift 文件增删，Xcode 同步目录和 `Scripts/test.sh` 通配符均已覆盖。
+
+隔离压力库有 200 个项目，每个项目 8 页、5 个手动版本和独立封面。用 `Scripts/library-benchmark.sh` 构建 Release 优化并启用 DEBUG 探针，复测加 --built。读取 1,000 张共 4,496,520 字节的缩略图后，以每步约 54 pt 纵向滚到底再返回，删除首个可见项目，核对版本消失。新测试额外断言 200 张卡片都实际参与显示，并点击删除后复用的首张卡片核对项目 ID。停顿取每 1 ms 主队列回调超期和同步处理耗时两者最大值，包含窗口显示与图层提交。改前 3 轮、改后 5 轮，以下为轮间中位数 / 最近秩 P95。
+
+| 指标 | 改前 | 改后 |
+| --- | ---: | ---: |
+| 1,000 张缩略图额外开库次数 | 1000 / 1000 | 0 / 0 |
+| 1,000 张缩略图读取（ms） | 59.682 / 60.696 | 4.830 / 4.887 |
+| 每轮滚动最慢阻塞（ms） | 24.278 / 25.885 | 12.200 / 13.329 |
+| 每轮删除最慢阻塞（ms） | 29.776 / 29.895 | 14.038 / 14.362 |
+| 删除入口同步耗时（ms） | 10.948 / 11.387 | 0.259 / 0.307 |
+| 触发删除到列表数据更新（ms） | 10.981 / 11.414 | 22.510 / 23.322 |
+| Release 冷启动（ms） | 263.68 / 557.95 | 264.96 / 557.65 |
+| 31 页混合工程首屏（ms） | 335.732 / 345.982 | 328.574 / 340.760 |
+| 翻页 P95（ms） | 30.267 / 31.923 | 31.838 / 32.724 |
+| 保存（ms） | 3.481 / 3.485 | 3.397 / 3.442 |
+| 批量 PNG 输出（s） | 1.942 / 1.944 | 1.947 / 1.951 |
+| 至输出完成峰值（MiB） | 791.703 / 795.750 | 793.062 / 800.750 |
+
+主线程删除入口返回更快，列表数据更新需要等待后台任务及排队，按 5 ms 轮询的总耗时增加了约 11.5 ms。五轮滚动、删除的主线程最坏停顿全部低于 16 ms。新增脚本再独立运行一次，滚动 10.43、删除 14.01 ms。启动用 `python3 Tests/startup.py` 各 3×5 进程，最大值均来自新构建首次启动，中位数低于 300 ms。混合工程用 `MANGA_BENCH_SCENARIOS=mixed31 Scripts/book-benchmark.sh` 各 3 轮。翻页 P95 中位数增加 1.57 ms。
+
+通过 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、指定旧版根目录的 `SBE_LEGACY_ROOT=<旧版工程绝对路径> `Scripts/test.sh` -O`。12 路并发读写、检查点后仅复制主库重开、平级/嵌套文件夹、旧库升级、切库备份、历史恢复、撤销与素材校验通过。独立 Qt 样本导入 24 项、重复导入 0 项，旧 SQLite 主库导入前后字节一致。Qt 重开 31 个兼容归档、按预期拒绝 2 个 v3，独立校验 160 帧顺序无误。Qt 报告 Sans Serif 字体别名查找耗时，原生构建无编译警告。
+
+窗口复测 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和追加 `--reduced`，另跑 `--recovery`，共 13 组通过。早期一次隔离压力进程在写出 ok 后卡在 AppKit 退出循环，采样后仅终止该测试进程。窗口脚本改为先返回当前主线程任务再请求退出。首次窗口回归的同步移动断言早于后台写入完成，改为等待真实事务，并同时核对界面和数据库，完整复测通过。
+
+未测网络挂载、设备突然拔出、真实断电、Intel、macOS 15 真机、真实付费配音和平台上传。异常退出在独立测试目录和偏好域内直接退出进程模拟，恢复只覆盖最近已落库的作品和页面。没有改变 .sbe 格式。

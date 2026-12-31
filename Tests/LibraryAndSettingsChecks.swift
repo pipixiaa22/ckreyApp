@@ -151,3 +151,115 @@ extension Checks {
         print("✓ Shortcut persistence and conflicts, project library copy, history, new writes, offline storage")
     }
 }
+
+extension Checks {
+    @MainActor static func libraryConcurrency(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("connection-pool", isDirectory: true)
+        let db = try Library(root: folder)
+        let local = try folder.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal
+        if local == true { try check(db.usesWAL, "本地项目库未启用 WAL") }
+
+        var art = Artwork()
+        art.layers = [Element(.bubble(Balloon()), at: art.rect.center)]
+        let book = Publication(pages: [PublicationPage(art), PublicationPage(art)])
+        let source = Project(name: "并发测试")
+        let thumbnail = Data([57, 109, 95, 15])
+        let version = try db.save(source, publication: book, thumbnail: thumbnail, kind: "manual")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<12 {
+                group.addTask {
+                    for round in 0..<12 {
+                        if index.isMultiple(of: 4) {
+                            try db.rename(source.id, "任务 \(index)-\(round)")
+                        } else {
+                            try check(try db.load(source.id) == book)
+                            try check(try db.thumbnail(version) == thumbnail)
+                            try check(try db.history(source.id).map(\.id) == [version])
+                            try check(try db.catalog().0.first?.pageCount == 2)
+                        }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        try db.checkpoint()
+        let wal = folder.appendingPathComponent("library.sqlite3-wal")
+        try check((try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 == 0, "WAL 未截断")
+        let archive = root.appendingPathComponent("checkpoint-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: folder.appendingPathComponent("library.sqlite3"),
+                                        to: archive.appendingPathComponent("library.sqlite3"))
+        let reopened = try Library(root: archive)
+        try check(try reopened.load(source.id) == book)
+
+        let domain = "manga.session." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let first = Studio(library: db, preferences: defaults)
+        await first.waitForCatalog()
+        try check(first.projects.count == 1 && first.interruptedProject == nil)
+        first.open(first.projects[0])
+        try await settled(first)
+        try check(first.editing && first.pageCount == 2)
+        first.goToPage(1)
+        // Simulate an interrupted process. Removing the ordinary navigation
+        // preference proves the recovery marker independently contains page ID.
+        defaults.removeObject(forKey: "current-page." + source.id)
+        let other = Studio(library: reopened, preferences: defaults)
+        await other.waitForCatalog()
+        try check(other.interruptedProject == nil, "不同项目库不能共享恢复提示")
+        let resumed = Studio(library: db, preferences: defaults)
+        await resumed.waitForCatalog()
+        try check(resumed.interruptedProject?.id == source.id && !resumed.editing && resumed.sheet == nil)
+        resumed.resumeInterruptedProject()
+        try await settled(resumed)
+        try check(resumed.currentPage.id == book.pages[1].id && !resumed.dirty && resumed.warning == nil)
+        await resumed.home()
+        let afterHome = Studio(library: db, preferences: defaults)
+        await afterHome.waitForCatalog()
+        try check(afterHome.interruptedProject == nil)
+        afterHome.open(afterHome.projects[0])
+        try await settled(afterHome)
+        let closed = await afterHome.finishShutdown()
+        try check(closed)
+        let afterQuit = Studio(library: db, preferences: defaults)
+        await afterQuit.waitForCatalog()
+        try check(afterQuit.interruptedProject == nil)
+        afterQuit.perform { try $0.rename(source.id, "后台重命名") }
+        try await settled(afterQuit)
+        try check(afterQuit.projects.first?.name == "后台重命名")
+        let original = afterQuit.projects[0]
+        afterQuit.perform { _ = try $0.duplicate(original) }
+        try await settled(afterQuit)
+        try check(afterQuit.projects.count == 2)
+        let copy = afterQuit.projects.first { $0.id != source.id }!
+        afterQuit.perform { try $0.delete(copy.id) }
+        try await settled(afterQuit)
+        try check(afterQuit.projects.count == 1 && afterQuit.warning == nil)
+        print("✓ WAL 并发读写、截断后单库备份、后台管理、跨库隔离与异常会话恢复")
+    }
+
+    @MainActor static func transactionValidation(_ root: URL) async throws {
+        let db = try Library(root: root.appendingPathComponent("async-structure"))
+        let model = Studio(library: db)
+        var original = Artwork()
+        original.pageTitle = "测试"
+        let book = Publication(pages: [PublicationPage(original), PublicationPage(original)])
+        model.enter(Project(), book, .init())
+        let page = model.currentPage.id
+        model.duplicatePage(page)
+        try check(model.busy != nil && model.publication == book, "校验完成前不得提交")
+        model.cancelWork()
+        try await Task.sleep(for: .milliseconds(40))
+        try check(model.publication == book && !model.canUndo && model.busy == nil)
+        model.renamePage(page, to: "过期的重命名")
+        model.doc.pageTitle = "后续修改"
+        try await settled(model)
+        try check(model.currentPage.title == "后续修改" && !model.canUndo && model.warning != nil)
+        model.warning = nil
+        model.renamePage(page, to: String(repeating: "A", count: Portable.maxManifest + 1))
+        try await settled(model)
+        try check(model.currentPage.title == "后续修改" && !model.canUndo && model.warning != nil)
+        print("✓ JSON 后台校验取消、过期结果与 16 MiB 上限拒绝不改变历史")
+    }
+}

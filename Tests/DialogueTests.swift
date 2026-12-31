@@ -20,6 +20,7 @@ extension Checks {
         let id = original.pages[0].id
         studio.enter(Project(name: "台词"), original, .init())
         studio.duplicatePage(id)
+        try await settled(studio)
         let copy = studio.currentPage.id
         let results = studio.dialogueResults("同一句")
         try check(results.count == 6 && Set(results.map(\.id)).count == 6)
@@ -60,6 +61,7 @@ extension Checks {
         let image = try Raster.make(CGSize(width: 128, height: 144)) { _ in }
         let base = try MediaImport.prepare(image, name: "表情", store: library.assets)
         studio.appendPages([base])
+        try await settled(studio)
         studio.toggleMeme()
         let meme = studio.dialogueResults("").suffix(2)
         try check(meme.count == 2 && Set(meme.map(\.id)).count == 2 && meme.allSatisfy { $0.entry.id.layer == nil })

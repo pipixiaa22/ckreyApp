@@ -2,7 +2,204 @@
     import AppKit
 
     extension DebugTour {
+        static var recoveryDomain: String {
+            "MangaStudio.recovery." + (ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] ?? "isolated")
+        }
+        static func checkRecovery(_ step: String, _ studio: Studio,
+                                  capture: @MainActor (String) async throws -> Void) async throws {
+            let root = studio.library.root
+            guard ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == root.path,
+                  ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"].flatMap(UUID.init(uuidString:)) != nil
+            else { throw StudioError("会话检查缺少隔离库") }
+            let cursor = root.appendingPathComponent("page.txt")
+            await studio.waitForCatalog()
+            switch step {
+            case "interrupt":
+                guard studio.projects.isEmpty else { throw StudioError("测试库已有项目") }
+                studio.openFile(root.appendingPathComponent("fixtures/workflow.sbe"))
+                try await waitForOpen(studio)
+                guard studio.pageCount == 12 else { throw StudioError("恢复测试缺少 12 页样稿") }
+                studio.goToPage(7)
+                try Data(studio.currentPage.id.uuidString.utf8).write(to: cursor)
+                // Simulate losing the process without running termination
+                // observers. Only the test preference domain is synchronized.
+                guard UserDefaults(suiteName: recoveryDomain)?.synchronize() == true else {
+                    throw StudioError("无法刷新测试偏好")
+                }
+                _exit(0)
+            case "resume":
+                guard !studio.editing, studio.interruptedProject != nil, studio.sheet == nil else {
+                    throw StudioError("首页没有非阻塞恢复提示")
+                }
+                try await capture("recovery")
+                studio.resumeInterruptedProject()
+                try await waitForOpen(studio)
+                let expected = try String(contentsOf: cursor, encoding: .utf8)
+                guard studio.currentPage.id.uuidString == expected, studio.pageIndex == 7 else {
+                    throw StudioError("恢复到了错误页面")
+                }
+                try await capture("resumed")
+            case "clean":
+                guard !studio.editing, studio.interruptedProject == nil, studio.projects.count == 1 else {
+                    throw StudioError("正常退出后错误提示恢复或丢失项目")
+                }
+                UserDefaults.standard.removePersistentDomain(forName: recoveryDomain)
+            default: throw StudioError("会话检查参数错误")
+            }
+            print("✓ 会话恢复", step)
+            try Data("ok".utf8).write(to: root.appendingPathComponent(step + ".txt"))
+        }
+        private static func waitForOpen(_ studio: Studio) async throws {
+            for _ in 0..<600 where studio.busy != nil || studio.loadingPage {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard studio.busy == nil, studio.editing, !studio.loadingPage, studio.warning == nil else {
+                throw StudioError(studio.warning ?? "恢复测试项目未就绪")
+            }
+        }
+    }
+
+    /// Measure a real main queue callback's lateness separately from the total
+    /// duration of a worker job. The fixture lives in an isolated test store.
+    @MainActor private final class LibraryHeartbeat {
+        var gaps = [Double]()
+        private var active = true
+        init() { tick() }
+        private func tick() {
+            let deadline = DispatchTime.now() + .milliseconds(1)
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+                guard let self, self.active else { return }
+                let wait = Double(DispatchTime.now().uptimeNanoseconds) - Double(deadline.uptimeNanoseconds)
+                self.gaps.append(max(0, wait) / 1e6)
+                self.tick()
+            }
+        }
+        func report(_ event: String, extra: Double) throws -> Double {
+            active = false
+            guard !gaps.isEmpty else { throw StudioError("未采集到窗口响应样本") }
+            let sorted = gaps.sorted()
+            let peak = max(extra, sorted.last!)
+            print(String(format: "stall,%@,%d,%.4f,%.4f,%.4f", event, gaps.count, sorted[sorted.count / 2],
+                         sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1], peak))
+            return peak
+        }
+    }
+
+    extension DebugTour {
+        private static var observedCards: Set<String>?
+        static func observeCard(_ id: String) { observedCards?.insert(id) }
+
+        private static func stressLibrary(_ window: NSWindow, _ studio: Studio) async throws {
+            let db = studio.library
+            guard ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == db.root.path,
+                  try db.list().isEmpty else { throw StudioError("压力测试必须使用空的隔离库") }
+            let items = try await Task.detached(priority: .userInitiated) {
+                for index in 0..<200 {
+                    try autoreleasepool {
+                        let size = CGSize(width: 360, height: 240)
+                        let image = try Raster.make(size) { c in
+                            c.fill(CGRect(origin: .zero, size: size), color: "#457296".ink)
+                            c.fill(CGRect(x: 35, y: 22, width: 28 + index, height: 155), color: "#fff1de".ink)
+                        }
+                        let source = try MediaImport.prepare(image, name: "封面.png", store: db.assets, cache: false)
+                        let thumbnail = try image.encoded(.jpeg, quality: 0.85)
+                        let project = Project(name: "连载 \(index)")
+                        var book = Publication(pages: (0..<8).map { _ in PublicationPage(source) })
+                        for version in 1...5 {
+                            book.pages[0].artwork.pageTitle = "第 \(version) 稿"
+                            try db.save(project, publication: book, thumbnail: thumbnail, kind: "manual")
+                        }
+                    }
+                }
+                let items = try db.list()
+                let revisions = try items.flatMap { try db.history($0.id) }
+                guard items.count == 200, revisions.count == 1000 else { throw StudioError("压力库规模不符") }
+                let opened = Library.openCount
+                let start = CACurrentMediaTime()
+                var bytes = 0
+                for item in revisions { bytes += try db.thumbnail(item.id).count }
+                print(String(format: "sqlite,1000,%d,%d,%.3f", Library.openCount - opened, bytes,
+                             (CACurrentMediaTime() - start) * 1000))
+                return items
+            }.value
+            observedCards = []
+            defer { observedCards = nil }
+            studio.projects = items
+            try await Task.sleep(for: .milliseconds(700))
+            func scrollers(_ view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollers)
+            }
+            guard let content = window.contentView,
+                  let scroll = scrollers(content).first(where: { $0.contentView.documentRect.height > 5000 }) else {
+                throw StudioError("未找到项目卡片滚动区")
+            }
+            let origin = scroll.contentView.bounds.origin
+            let span = scroll.contentView.documentRect.height - scroll.contentView.bounds.height
+            let steps = Int(ceil(span / 54))
+            let heartbeat = LibraryHeartbeat()
+            var longest = 0.0
+            for step in 0...(2 * steps) {
+                let start = CACurrentMediaTime()
+                let y = CGFloat(steps - abs(steps - step)) / CGFloat(steps) * span
+                scroll.contentView.scroll(to: CGPoint(x: origin.x, y: origin.y + y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                let moved = CACurrentMediaTime()
+                window.displayIfNeeded()
+                let drawn = CACurrentMediaTime()
+                CATransaction.flush()
+                let committed = CACurrentMediaTime()
+                let cost = (committed - start) * 1000
+                if cost > 8 {
+                    print(String(format: "step,%d,%.3f,%.3f,%.3f", step, 1000 * (moved - start),
+                                 1000 * (drawn - moved), 1000 * (committed - drawn)))
+                }
+                longest = max(longest, cost)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            print("grid", span, steps, "max synchronous ms", longest)
+            let scrollPeak = try heartbeat.report("scroll", extra: longest)
+            guard observedCards == Set(items.map(\.id)) else {
+                throw StudioError("滚动未展示全部项目，实际 \(observedCards?.count ?? 0) 个")
+            }
+            let item = items[0]
+            let action = LibraryHeartbeat()
+            let start = CACurrentMediaTime()
+            studio.perform { try $0.delete(item.id) }
+            let blocked = (CACurrentMediaTime() - start) * 1000
+            for _ in 0..<1000 where studio.projects.count == 200 && studio.warning == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            try await Task.sleep(for: .milliseconds(400))
+            let deletionPeak = try action.report("delete", extra: blocked)
+            print(String(format: "remove,%.4f,%.4f", blocked, elapsed))
+            guard studio.projects.count == 199, try db.history(item.id).isEmpty,
+                  !studio.projects.contains(where: { $0.id == item.id }) else {
+                throw StudioError(studio.warning ?? "删除未刷新目录与历史")
+            }
+            print("stress max ms", max(scrollPeak, deletionPeak))
+            let point = CGPoint(x: 350, y: window.contentLayoutRect.maxY - 408)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 90, clickCount: 1, pressure: 1) else {
+                    throw StudioError("无法创建点击事件")
+                }
+                window.sendEvent(event)
+            }
+            for _ in 0..<500 where !studio.editing { try await Task.sleep(for: .milliseconds(10)) }
+            guard studio.project?.id == items[1].id else { throw StudioError("滚动复用后卡片指向过期的项目") }
+            print("✓ 200 cards, 1000 revisions and recycled click target")
+        }
+    }
+
+    extension DebugTour {
         static func checkNavigation(_ window: NSWindow, _ studio: Studio) async throws {
+            if ProcessInfo.processInfo.environment["MANGA_LIBRARY_BENCH"] == "1" {
+                try await stressLibrary(window, studio)
+                return
+            }
             guard let folder = Bundle.main.url(forResource: "DouyinImport", withExtension: nil) else {
                 throw StudioError("缺少测试素材")
             }
@@ -74,7 +271,8 @@
         private static func checkFolderDrop(_ window: NSWindow, _ studio: Studio) async throws {
             let parent = try studio.library.addFolder("漫画")
             let child = try studio.library.addFolder("第一话", parent: parent)
-            studio.refresh()
+            studio.loadCatalog()
+            await studio.waitForCatalog()
             studio.filter = .unfiled
             try await Task.sleep(for: .milliseconds(400))
             let top = window.contentLayoutRect.maxY

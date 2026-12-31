@@ -48,7 +48,9 @@ struct MangaStudioApp: App {
             }
             var preferences = UserDefaults.standard
             #if DEBUG
-                if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
+                if override != nil, ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] != nil {
+                    preferences = UserDefaults(suiteName: DebugTour.recoveryDomain)!
+                } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                     preferences = UserDefaults(suiteName: DebugTour.updateDomain)!
                 } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
                     preferences = DebugTour.shapePreferences
@@ -104,10 +106,9 @@ struct MangaStudioApp: App {
 final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var studio: Studio?
     weak var connectedWindow: NSWindow?
-    func applicationWillTerminate(_ notification: Notification) { try? studio?.library.collect() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let studio else { return .terminateNow }
+        guard let studio, !MangaStudioApp.isMeasuring else { return .terminateNow }
         if studio.filmSession?.running == true {
             let alert = NSAlert()
             alert.messageText = "视频工作台还有进行中的任务"
@@ -119,10 +120,9 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             studio.canvas?.focus()
             studio.canvas?.finishText()
             studio.endGroup()
-            guard studio.hasPendingSave else { return .terminateNow }
             Task {
-                let saved = await studio.save("auto")
-                sender.reply(toApplicationShouldTerminate: saved && !studio.dirty)
+                let ready = await studio.finishShutdown()
+                sender.reply(toApplicationShouldTerminate: ready)
             }
             return .terminateLater
         }
@@ -142,6 +142,16 @@ struct WindowHandle: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: NSView, context: Context) {}
+}
+
+// Only this view observes short, non-cancellable library writes.
+private struct CatalogWriteShield: View {
+    let studio: Studio
+    var body: some View {
+        if studio.catalogTask != nil {
+            Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true)
+        }
+    }
 }
 
 struct StudioRoot: View {
@@ -182,13 +192,14 @@ struct StudioRoot: View {
             .toolbar { StudioToolbar(studio: studio) }
             .disabled(studio.busy != nil && studio.navigation == nil)
             .allowsHitTesting(studio.busy == nil)
+            CatalogWriteShield(studio: studio)
             ZStack {
                 if let label = studio.busy, studio.navigation == nil || showNavigationProgress {
                     Color.black.opacity(0.12).ignoresSafeArea()
                     VStack(spacing: 16) {
                         ProgressView().controlSize(.large)
                         Text(label).font(.headline)
-                        if studio.navigation != .returning {
+                        if studio.navigation != .returning && studio.navigation != .catalog {
                             Button("取消", action: studio.cancelWork).studioButtons(.automatic)
                         }
                     }.padding(28).frame(minWidth: 210)

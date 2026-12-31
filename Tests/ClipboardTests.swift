@@ -72,11 +72,13 @@ extension Checks {
             try check(model.busy == nil)
         }
         model.pasteLayers(from: board)
+        try await settled(model)
         try await ready()
         try check(model.warning != nil && model.doc == blank && model.selectedIDs.isEmpty)
         model.warning = nil
         try FileManager.default.moveItem(at: offline, to: path)
         model.pasteLayers(from: board)
+        try await settled(model)
         try await ready()
         let inserted = model.doc
         try check(inserted.layers.map(\.content) == source.layers.map(\.content) && !inserted.layers[0].pose.visible)
@@ -95,11 +97,13 @@ extension Checks {
         try check(model.copyLayers(to: board))
         model.goToPage(1)
         model.pasteLayers(from: board)
+        try await settled(model)
         try check(model.warning != nil && model.doc == blank)
         model.warning = nil
         model.goToPage(2)
         model.select(.panel(1))
         model.pasteLayers(from: board)
+        try await settled(model)
         try check(model.doc.layers.count == 2 && model.current?.lines.panel == 1)
         model.undo()
         try check(model.doc == page)

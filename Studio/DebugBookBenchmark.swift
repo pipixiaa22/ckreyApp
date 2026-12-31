@@ -58,7 +58,8 @@
             }
             let item = Project(name: scenario)
             try studio.library.save(item, publication: book, thumbnail: Data(), kind: "manual")
-            studio.refresh()
+            studio.loadCatalog()
+            await studio.waitForCatalog()
             try await Task.sleep(for: .milliseconds(600))
             func peak() -> Double {
                 var usage = rusage()

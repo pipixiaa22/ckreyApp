@@ -170,10 +170,10 @@ extension Studio {
             currentRevision: revision, inventory: inventory)
         guard !patches.isEmpty else { throw StudioError("勾选的对象均已锁定。") }
         if case .fonts = sheet { sheet = nil }
-        guard applyProjectChange(.fonts(patches), name: "替换缺失字体") else {
+        let message = "已替换 \(patches.count) 处，跳过 \(skipped) 个锁定对象"
+        guard applyProjectChange(.fonts(patches), name: "替换缺失字体", applied: { self.status = message }) else {
             throw StudioError("页面已变化，本次未替换字体。")
         }
-        status = "已替换 \(patches.count) 处，跳过 \(skipped) 个锁定对象"
         return patches.count
     }
 }

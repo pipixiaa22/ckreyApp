@@ -70,9 +70,11 @@ extension Checks {
         studio.movePage(first, to: 2)
         try check(studio.publication.pages.map(\.artwork) == [b, c, a] && studio.doc == b)
         studio.duplicatePage(first)
+        try await settled(studio)
         try check(studio.pageIndex == 3 && studio.pageCount == 4 && studio.currentPage.id != first)
         let clone = studio.currentPage.id
         studio.renamePage(clone, to: "副本")
+        try await settled(studio)
         studio.select(.layer(studio.doc.layers[0].id))
         studio.editBubble { $0.setText("只改副本") }
         try check(studio.publication.pages[2].artwork == a)

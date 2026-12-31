@@ -37,6 +37,7 @@ extension Checks {
         try check(studio.doc.layers[0].bubble.text == "只改这一页")
         studio.movePage(pages[2].id, to: 0)
         studio.renamePage(pages[2].id, to: "尾声")
+        try await settled(studio)
         studio.goToPage(1)
         studio.undo()
         try check(studio.pageIndex == 1 && studio.publication.pages.first?.title == "C")
@@ -44,6 +45,7 @@ extension Checks {
         try check(studio.pageIndex == 0 && studio.publication.pages[2].artwork.layers[0].bubble.text == "只改这一页")
         resetBook()
         studio.duplicatePage(pages[1].id)
+        try await settled(studio)
         let copy = studio.currentPage.id
         studio.addBubble("oval")
         let edited = studio.currentPage
@@ -65,12 +67,19 @@ extension Checks {
         for _ in 0..<100 { studio.undo(true) }
         try check(!studio.canRedo && studio.doc.layers[0].bubble.text == "A-105")
         studio.renamePage(pages[0].id, to: "A 最新页名")
-        for i in 1...32 { studio.renamePage(pages[1].id, to: "B-\(i)") }
+        try await settled(studio)
+        for i in 1...32 {
+            studio.renamePage(pages[1].id, to: "B-\(i)")
+            try await settled(studio)
+        }
         for _ in 0..<32 { studio.undo() }
         studio.undo()
         try check(studio.currentPage.title == "A 最新页名" && studio.doc.layers[0].bubble.text == "A-104")
         resetBook()
-        for i in 1...38 { studio.renamePage(pages[1].id, to: "B-\(i)") }
+        for i in 1...38 {
+            studio.renamePage(pages[1].id, to: "B-\(i)")
+            try await settled(studio)
+        }
         for _ in 0..<32 { studio.undo() }
         try check(!studio.canUndo && studio.publication.pages[1].title == "B-6")
         resetBook()

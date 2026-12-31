@@ -113,7 +113,6 @@ extension Studio {
             let result = try payload.inserting(into: doc, panel: panel, offset: 12 * CGFloat(count))
             var proposed = publication
             proposed.pages[pageIndex].artwork = result.art
-            _ = try proposed.encoded()
             let target = proposed.pages[pageIndex], number = pageIndex + 1
             let resources = provider
             func apply(_ bank: ResourceSet?) {
@@ -134,16 +133,12 @@ extension Studio {
                     self.canvas?.focus()
                 }
             }
-            if payload.references.isEmpty {
-                apply(nil)
-            } else {
-                run(
-                    "正在检查粘贴素材…",
-                    work: {
-                        try await resources.resources(for: target, number: number, purpose: .editing)
-                    }
-                ) { apply($0) }
-            }
+            let needsMedia = !payload.references.isEmpty
+            run("正在检查粘贴素材…", navigation: .validating, work: { [proposed] () -> ResourceSet? in
+                _ = try proposed.encoded()
+                guard needsMedia else { return nil }
+                return try await resources.resources(for: target, number: number, purpose: .editing)
+            }) { apply($0) }
         } catch { report(error) }
     }
     func duplicateLayers(_ ids: [UUID]) {

@@ -97,6 +97,7 @@ extension Checks {
         studio.goToPage(7)
         try await ready()
         studio.pasteLayers(from: board)
+        try await settled(studio)
         try check(studio.selectedIDs.count == 2 && studio.doc.groups.count == 1)
         let text = studio.doc.layers[1].id
         studio.enterGroup(at: studio.doc.layers[0].id)

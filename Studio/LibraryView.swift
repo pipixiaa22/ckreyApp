@@ -33,11 +33,15 @@ struct LibraryCatalog: Equatable {
 struct LibraryHost: View {
     let studio: Studio
     var body: some View {
-        LibraryView(studio: studio, catalog: LibraryCatalog(studio))
+        LibraryView(studio: studio, catalog: LibraryCatalog(studio)).equatable()
     }
 }
 
-struct LibraryView: View {
+struct LibraryView: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.studio === rhs.studio && lhs.catalog == rhs.catalog
+    }
+
     let studio: Studio
     let catalog: LibraryCatalog
     @State private var drop = false
@@ -103,6 +107,18 @@ struct LibraryView: View {
             let matches = studio.filtered
             ScrollView {
                 VStack(alignment: .leading, spacing: 23) {
+                    if let interrupted = studio.interruptedProject {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.counterclockwise.circle").font(.title2).foregroundStyle(.tint)
+                            Text("上次意外退出，是否继续编辑《\(interrupted.name)》？").lineLimit(2)
+                            Spacer()
+                            Button("继续编辑", action: studio.resumeInterruptedProject)
+                            Button(action: studio.dismissSession) { Image(systemName: "xmark") }
+                                .buttonStyle(.borderless).help("忽略本次恢复提示")
+                                .accessibilityLabel("忽略本次恢复提示")
+                        }
+                        .padding(14).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                    }
                     if catalog.search.isEmpty {
                         Text("开始创作").font(.title2.bold())
                         HStack(spacing: 16) {
@@ -174,15 +190,7 @@ struct LibraryView: View {
                             RoundedRectangle(cornerRadius: 16).strokeBorder(
                                 .secondary.opacity(0.26), style: StrokeStyle(lineWidth: 1, dash: [5, 5])))
                     } else {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 216, maximum: 345), spacing: 20)],
-                            alignment: .leading, spacing: 24
-                        ) {
-                            ForEach(matches) { item in
-                                ProjectCard(studio: studio, item: item, drag: projectDrag, folders: catalog.folders,
-                                    opening: catalog.opening == item.id)
-                            }
-                        }
+                        ProjectGrid(studio: studio, items: matches, drag: projectDrag, opening: catalog.opening)
                         .studioAnimation(StudioMotion.slide, value: catalog.order)
                         .studioReveal(on: catalog.filter, y: 7)
                     }
@@ -361,32 +369,132 @@ struct SampleArt: View {
 
 struct Thumb: View {
     let library: Library, version: Int64, modified: Date
-    @State private var image: CGImage?
+    @State private var loaded: (Int64, Date, CGImage?)?
     var body: some View {
         ZStack {
             Color(nsColor: .quaternaryLabelColor).opacity(0.36)
-            if let image {
+            if let loaded, loaded.0 == version, loaded.1 == modified, let image = loaded.2 {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
                     .contentTransition(.opacity)
             } else {
                 Image(systemName: "photo").font(.title).foregroundStyle(.tertiary)
             }
         }
-        .studioAnimation(value: image)
         .task(id: "\(version)-\(modified.timeIntervalSince1970)") {
-            let decoded = await Task.detached(priority: .utility) { () -> CGImage? in
-                guard let data = try? library.thumbnail(version),
-                    let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-            }.value
-            if !Task.isCancelled { image = decoded }
+            if let hit = library.cachedThumbnail(version, modified: modified) {
+                loaded = (version, modified, hit)
+                return
+            }
+            let read = Task.detached(priority: .utility) { [library, version, modified] in
+                library.decodedThumbnail(version, modified: modified)
+            }
+            let decoded = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            if !Task.isCancelled { loaded = (version, modified, decoded) }
         }
     }
 }
 
-struct ProjectCard: View {
+// Keep the native menu and gesture lifetime independent of cover changes.
+// A recycled slot resolves the current project when the user acts.
+@MainActor @Observable private final class ProjectSlot {
+    var item: Project
+    var folder: Int64?
+    init(_ item: Project) { self.item = item; folder = item.folder }
+}
+
+/// Retain just the visible rows and a small buffer. Reordering or deleting
+/// keeps the native menu and gesture state for each surviving project.
+private struct ProjectGrid: View {
     let studio: Studio
-    let item: Project
+    let items: [Project]
+    let drag: ProjectDrag
+    let opening: String?
+    private struct Window: Equatable {
+        var width: CGFloat = 0
+        var columns = 1
+        var first = 0
+        var rows = 0
+        var stride: CGFloat { (width / 1.5).rounded() + 43 + 24 }
+        func height(_ count: Int) -> CGFloat {
+            max(1, CGFloat((count + columns - 1) / columns) * stride - 24)
+        }
+        init() {}
+        init(_ proxy: GeometryProxy) {
+            let w = proxy.size.width
+            columns = max(1, Int((w + 20) / 236))
+            width = min(345, max(1, (w + 20) / CGFloat(columns) - 20))
+            let viewport = proxy.bounds(of: .scrollView) ?? CGRect(x: 0, y: 0, width: w, height: 850)
+            // Recycle individual offscreen cards over the course of a row.
+            // Keep one full row above the viewport for quick direction changes.
+            first = Int(floor(max(0, viewport.minY / stride - 1) * CGFloat(columns)))
+            rows = max(1, Int(ceil(viewport.height / stride)) + 3)
+        }
+    }
+    private struct Cell: Identifiable {
+        let id: Int
+        let index: Int
+        let slot: ProjectSlot
+    }
+    @State private var visible = Window()
+    @State private var cells = [Cell]()
+
+    private func update(_ window: Window, _ projects: [Project]) {
+        let count = min(projects.count, window.rows * window.columns)
+        let start = min(projects.count - count, window.first)
+        let end = start + count
+        let slots = Dictionary(uniqueKeysWithValues: cells.map { ($0.id, $0.slot) })
+        var previous = Dictionary(uniqueKeysWithValues: cells.map { ($0.slot.item.id, $0.id) })
+        let desired = Set(projects[start..<end].map(\.id))
+        previous = previous.filter { desired.contains($0.key) }
+        let reserved = Set(previous.values)
+        var free = 0
+        var next = [Cell]()
+        for i in start..<end {
+            let id: Int
+            if let slot = previous[projects[i].id] { id = slot }
+            else {
+                while reserved.contains(free) { free += 1 }
+                id = free
+                free += 1
+            }
+            let slot = slots[id] ?? ProjectSlot(projects[i])
+            if slot.item != projects[i] {
+                slot.item = projects[i]
+                slot.folder = projects[i].folder
+            }
+            next.append(Cell(id: id, index: i, slot: slot))
+        }
+        visible = window
+        cells = next.sorted { $0.id < $1.id }
+    }
+    var body: some View {
+        Color.clear.frame(height: visible.height(items.count))
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    ForEach(cells) { cell in
+                        ProjectCard(studio: studio, slot: cell.slot, drag: drag, folders: studio.folders,
+                                    opening: opening == cell.slot.item.id)
+                            .equatable()
+                            .frame(width: visible.width, height: visible.stride - 24)
+                            .offset(x: CGFloat(cell.index % visible.columns) * (visible.width + 20),
+                                    y: CGFloat(cell.index / visible.columns) * visible.stride)
+                    }
+                }
+            }
+            .onGeometryChange(for: Window.self) { Window($0) } action: { update($0, items) }
+            .onChange(of: items) { _, next in update(visible, next) }
+    }
+}
+
+private struct ProjectCard: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.studio === rhs.studio && lhs.slot === rhs.slot && lhs.opening == rhs.opening
+            && lhs.drag === rhs.drag && lhs.folders == rhs.folders
+    }
+    let studio: Studio
+    let slot: ProjectSlot
+    var item: Project { slot.item }
     let drag: ProjectDrag
     let folders: [Folder]
     let opening: Bool
@@ -397,7 +505,7 @@ struct ProjectCard: View {
         Button {
             studio.open(item)
         } label: {
-            card
+            ProjectFace(studio: studio, slot: slot, highlighted: hover || opening)
         }
         .buttonStyle(PressStyle(scale: 0.98, hover: .none))
         .opacity(dragging ? 0.6 : 1)
@@ -406,14 +514,13 @@ struct ProjectCard: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .global)
                 .updating($dragging) { _, state, _ in state = true }
-                .onChanged { drag.update(item, at: $0.location) }
-                .onEnded { drag.finish(item, at: $0.location, studio: studio) }
+                .onChanged { drag.update(drag.item ?? item, at: $0.location) }
+                .onEnded { drag.finish(drag.item ?? item, at: $0.location, studio: studio) }
         )
         .onChange(of: dragging) { _, active in
             if !active && drag.item?.id == item.id { drag.cancel() }
         }
         .onDisappear { if drag.item?.id == item.id { drag.cancel() } }
-        .accessibilityLabel(item.name)
         .help("单击打开，拖到左侧文件夹或「未分类」可移动项目")
         .overlay(alignment: .bottomTrailing) {
             Menu {
@@ -429,14 +536,55 @@ struct ProjectCard: View {
         .studioAnimation(value: hover)
         .contextMenu { actions }
     }
-    private var card: some View {
+    @ViewBuilder var actions: some View {
+        Button("打开") { studio.open(item) }
+        Button("重命名…") {
+            let item = slot.item
+            if let name = studio.prompt("重命名项目", initial: item.name) {
+                studio.perform { [id = item.id] in try $0.rename(id, name) }
+            }
+        }
+        Button("制作副本…") {
+            let item = slot.item
+            if let name = studio.prompt("复制项目", initial: item.name + " 副本") {
+                studio.perform { [item] in _ = try $0.duplicate(item, name: name) }
+            }
+        }
+        Menu("移动到") {
+            Button("未分类") { studio.moveProject(item, to: nil) }.disabled(slot.folder == nil)
+            ForEach(folders) { folder in
+                Button(folder.path) { studio.moveProject(item, to: folder.id) }.disabled(slot.folder == folder.id)
+            }
+        }
+        Divider()
+        Button("版本历史…") { studio.sheet = .history(item) }
+        Button("导出工程文件…") { studio.exportProject(item) }
+        Divider()
+        Button("删除项目…", role: .destructive) {
+            let item = slot.item
+            if studio.confirm("删除“\(item.name)”？", "这会同时删除全部历史版本，无法撤销。") {
+                studio.perform { [id = item.id] in try $0.delete(id) }
+            }
+        }
+    }
+}
+
+private struct ProjectFace: View {
+    let studio: Studio
+    let slot: ProjectSlot
+    let highlighted: Bool
+    var body: some View {
+        let item = slot.item
+        #if DEBUG
+            let _ = DebugTour.observeCard(item.id)
+        #endif
         VStack(alignment: .leading, spacing: 10) {
             Thumb(library: studio.library, version: item.version, modified: item.modified)
                 .aspectRatio(1.5, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12).strokeBorder(
-                        hover || opening ? Color.accentColor : .primary.opacity(0.08), lineWidth: hover || opening ? 2 : 1)
+                        highlighted ? Color.accentColor : .primary.opacity(0.08), lineWidth: highlighted ? 2 : 1)
                 )
                 .overlay(alignment: .topTrailing) {
                     if item.pageCount > 1 {
@@ -454,34 +602,7 @@ struct ProjectCard: View {
             }.padding(.leading, 3).padding(.trailing, 32)
         }
         .contentShape(Rectangle())
-    }
-    @ViewBuilder var actions: some View {
-        Button("打开") { studio.open(item) }
-        Button("重命名…") {
-            if let name = studio.prompt("重命名项目", initial: item.name) {
-                studio.perform { try studio.library.rename(item.id, name) }
-            }
-        }
-        Button("制作副本…") {
-            if let name = studio.prompt("复制项目", initial: item.name + " 副本") {
-                studio.perform { _ = try studio.library.duplicate(item, name: name) }
-            }
-        }
-        Menu("移动到") {
-            Button("未分类") { studio.moveProject(item, to: nil) }.disabled(item.folder == nil)
-            ForEach(folders) { folder in
-                Button(folder.path) { studio.moveProject(item, to: folder.id) }.disabled(item.folder == folder.id)
-            }
-        }
-        Divider()
-        Button("版本历史…") { studio.sheet = .history(item) }
-        Button("导出工程文件…") { studio.exportProject(item) }
-        Divider()
-        Button("删除项目…", role: .destructive) {
-            if studio.confirm("删除“\(item.name)”？", "这会同时删除全部历史版本，无法撤销。") {
-                studio.perform { try studio.library.delete(item.id) }
-            }
-        }
+        .accessibilityLabel(item.name)
     }
 }
 
@@ -520,11 +641,16 @@ struct HistoryView: View {
                 }.keyboardShortcut(.defaultAction).disabled(selected == nil || selected == project.version)
             }
         }.padding(24).frame(width: 680, height: 480)
-            .onAppear {
+            .task(id: project.id) {
+                let lib = studio.library, id = project.id
                 do {
-                    versions = try studio.library.history(project.id)
-                    selected = versions.first?.id
-                } catch { studio.report(error) }
+                    let result = try await Task.detached(priority: .userInitiated) { try lib.history(id) }.value
+                    guard !Task.isCancelled, studio.library === lib else { return }
+                    versions = result
+                    selected = result.first?.id
+                } catch {
+                    if !Task.isCancelled { studio.report(error) }
+                }
             }
     }
 }

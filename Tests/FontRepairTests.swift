@@ -1,7 +1,7 @@
 import AppKit
 
 extension Checks {
-    @MainActor static func fontRepairs(_ root: URL) throws {
+    @MainActor static func fontRepairs(_ root: URL) async throws {
         let real = FontInventory.read()
         try check(real.contains("PingFang SC") && real.contains("PingFangSC-Regular") && real.contains("苹方-简"))
         try check(real.contains("Comic Neue"), "内置字体已注册")
@@ -41,6 +41,7 @@ extension Checks {
         try check((try? studio.repairFonts(plan, inventory: reinstalled)) == nil)
         try check(studio.publication == original && !studio.canUndo && !studio.dirty)
         try check(try studio.repairFonts(plan, inventory: installed) == 3)
+        try await settled(studio)
         let fixed = studio.publication
         try check(fixed.missingFonts(in: installed).count == 1)
         for (i, page) in fixed.pages.enumerated() {
@@ -80,6 +81,7 @@ extension Checks {
             project: item.id, revision: studio.revision, scope: pages[0].id, choices: ["缺失-A": "Songti SC"],
             expected: original.missingFonts(in: installed, pageID: pages[0].id))
         try check(try studio.repairFonts(one, inventory: installed) == 1)
+        try await settled(studio)
         try check(studio.publication.pages[1] == pages[1] && studio.doc.layers[1] == pages[0].artwork.layers[1])
         studio.undo()
         try check(studio.publication == original)
@@ -93,6 +95,7 @@ extension Checks {
             project: item.id, revision: studio.revision, scope: nil, choices: all,
             expected: older.missingFonts(in: installed))
         try check(try studio.repairFonts(transaction, inventory: installed) == 3)
+        try await settled(studio)
         let repaired = studio.publication
         studio.undo()
         studio.undo()

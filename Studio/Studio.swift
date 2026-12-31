@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 enum Tool: String { case select, move }
 enum ProjectNavigation: Equatable {
     case opening(String)
-    case returning
+    case returning, catalog, validating
 }
 enum InspectorTab: String, CaseIterable, Identifiable {
     case page = "版式"
@@ -63,6 +63,8 @@ enum Destination: Equatable {
     var library: Library
     var projects = [Project]()
     var legacyCount = 0
+    var interrupted: String?
+    @ObservationIgnored var metadataRequest = UUID()
     var folders = [Folder]()
     var filter: ProjectFilter = .all
     var search = ""
@@ -433,8 +435,8 @@ enum Destination: Equatable {
         bubbleOrder = BubbleShapeOrder(preferences: preferences)
         bubbleShelf = BubbleShelf.load(preferences)
         shortcuts = Shortcuts(preferences: preferences)
-        refresh()
-        if library.root == Library.standardRoot { legacyCount = (try? library.legacyCount()) ?? 0 }
+        loadCatalog()
+        checkLegacy()
         autoTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.autosave() }
         }
@@ -487,22 +489,122 @@ enum Destination: Equatable {
         case .folder(let id): folders.first { $0.id == id }?.path ?? "我的项目"
         }
     }
-    func refresh() {
-        do {
-            projects = try library.list()
-            folders = try library.folders()
-        } catch { report(error) }
+    @ObservationIgnored private var metadataTask: Task<Void, Never>?
+
+    func loadCatalog() {
+        let ticket = UUID()
+        catalog.metadataRequest = ticket
+        metadataTask?.cancel()
+        let lib = library
+        metadataTask = Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { try lib.catalog() }.value
+                guard let self, !Task.isCancelled, self.catalog.metadataRequest == ticket, self.library === lib else { return }
+                self.publishCatalog(result)
+                if !self.editing { self.readSession() }
+            } catch {
+                guard let self, !Task.isCancelled, self.catalog.metadataRequest == ticket else { return }
+                self.report(error)
+            }
+        }
+    }
+    func waitForCatalog() async { await metadataTask?.value }
+
+    private func publishCatalog(_ snapshot: ([Project], [Folder])) {
+        catalog.metadataRequest = UUID()
+        if projects != snapshot.0 { projects = snapshot.0 }
+        if folders != snapshot.1 { folders = snapshot.1 }
+    }
+    private func checkLegacy() {
+        legacyCount = 0
+        let lib = library
+        guard lib.root == Library.standardRoot else { return }
+        Task { [weak self] in
+            let count = await Task.detached(priority: .utility) { (try? lib.legacyCount()) ?? 0 }.value
+            guard let self, self.library === lib else { return }
+            self.legacyCount = count
+        }
+    }
+
+    // Per-library session hints refer only to committed projects. The normal
+    // page preference remains available after the interruption marker is cleared.
+    private var sessionKey: String { "studio-session." + library.root.standardizedFileURL.path }
+    var interruptedProject: Project? {
+        guard let id = catalog.interrupted, !editing else { return nil }
+        return projects.first { $0.id == id }
+    }
+    private func readSession() {
+        let id = preferences.dictionary(forKey: sessionKey)?["project"] as? String
+        catalog.interrupted = id
+        if id != nil && interruptedProject == nil { dismissSession() }
+    }
+    private func recordSession() {
+        guard let project, project.version > 0 else { return }
+        catalog.interrupted = nil
+        preferences.set(["project": project.id, "page": currentPage.id.uuidString], forKey: sessionKey)
+    }
+    func dismissSession() {
+        catalog.interrupted = nil
+        preferences.removeObject(forKey: sessionKey)
+    }
+    func resumeInterruptedProject() {
+        guard let item = interruptedProject, busy == nil else { return }
+        let page = (preferences.dictionary(forKey: sessionKey)?["page"] as? String).flatMap(UUID.init(uuidString:))
+        open(item, preferredPage: page)
+    }
+    func finishShutdown() async -> Bool {
+        await catalogTask?.value
+        guard busy == nil else { return false }
+        if hasPendingSave {
+            guard await save("auto"), !dirty else { return false }
+        }
+        let lib = library
+        await Task.detached(priority: .userInitiated) {
+            try? lib.collect()
+            try? lib.checkpoint()
+        }.value
+        guard library === lib, !hasPendingSave else { return false }
+        dismissSession()
+        return true
     }
     func report(_ error: Error) {
         if error is CancellationError { return }
         if error is DecodingError { warning = "工程记录无效或版本不兼容，未更改当前项目。" } else { warning = error.localizedDescription }
     }
-    func perform(_ body: () throws -> Void) {
-        do {
-            try body()
-            refresh()
-        } catch { report(error) }
+    // A committed mutation must always reach the catalog. Unlike file import,
+    // do not expose a cancel button after the database transaction has begun.
+    func perform(_ action: @escaping @Sendable (Library) throws -> Void) {
+        perform(action, done: { _ in })
     }
+    func perform<T: Sendable>(_ action: @escaping @Sendable (Library) throws -> T, done: @escaping (T) -> Void) {
+        guard busy == nil, !editing, catalogTask == nil else { return }
+        let lib = library
+        let writer = Task.detached(priority: .userInitiated) {
+            let value = try action(lib)
+            return (value, try lib.catalog())
+        }
+        catalogTask = Task {
+            // A short transaction must not toggle the disabled environment
+            // and rebuild every card, window command and toolbar twice.
+            let indicator = Task {
+                try await Task.sleep(for: .milliseconds(180))
+                if !Task.isCancelled { navigation = .catalog; busy = "正在更新项目库…" }
+            }
+            defer {
+                indicator.cancel()
+                if navigation == .catalog { navigation = nil; busy = nil }
+                catalogTask = nil
+            }
+            do {
+                let (value, snapshot) = try await writer.value
+                guard self.library === lib else { return }
+                self.publishCatalog(snapshot)
+                if self.catalog.interrupted != nil && self.interruptedProject == nil { self.dismissSession() }
+                done(value)
+            } catch { report(error) }
+        }
+    }
+    private(set) var catalogTask: Task<Void, Never>?
     func prompt(_ title: String, initial: String) -> String? {
         let alert = NSAlert()
         alert.messageText = title
@@ -528,23 +630,22 @@ enum Destination: Equatable {
     func newFolder(in parent: Folder? = nil) {
         let title = parent.map { "在“\($0.name)”中新建子文件夹" } ?? "新建文件夹"
         if let name = prompt(title, initial: "未命名文件夹") {
-            perform {
-                filter = .folder(try library.addFolder(name, parent: parent?.id))
-                search = ""
-                status = ""
+            perform({ try $0.addFolder(name, parent: parent?.id) }) { id in
+                self.filter = .folder(id)
+                self.search = ""
+                self.status = ""
             }
         }
     }
     func moveProject(_ item: Project, to folder: Int64?) {
         guard !editing, busy == nil, projects.contains(where: { $0.id == item.id && $0.folder != folder }) else { return }
-        perform {
-            try library.move(item.id, to: folder)
-            let name = folders.first { $0.id == folder }?.path ?? "未分类"
-            status = "已将“\(item.name)”移到“\(name)”"
+        perform({ try $0.move(item.id, to: folder) }) {
+            let name = self.folders.first { $0.id == folder }?.path ?? "未分类"
+            self.status = "已将“\(item.name)”移到“\(name)”"
         }
     }
     func showSettings(_ pane: SettingsPane = .projects) {
-        guard busy == nil else { return }
+        guard busy == nil, catalogTask == nil else { return }
         player.stop()
         if showingFilm { filmSession?.player.pause() }
         canvas?.finishText()
@@ -553,7 +654,7 @@ enum Destination: Equatable {
     }
 
     func applySettings(_ bindings: Shortcuts, location: Library.Location?, bubbles: BubbleShelf? = nil) {
-        guard busy == nil else { return }
+        guard busy == nil, catalogTask == nil else { return }
         func applyPreferences() {
             if let bubbles, bubbles != bubbleShelf { bubbleShelf = bubbles }
             if shortcuts != bindings {
@@ -574,17 +675,17 @@ enum Destination: Equatable {
             location.existing ? "正在打开项目库…" : "正在复制项目和历史素材…",
             work: {
                 let target = try current.preparedLibrary(at: location)
-                return (target, try target.list(), try target.folders())
+                return (target, try target.catalog())
             }
-        ) { target, projects, folders in
+        ) { target, snapshot in
             self.reset()
             self.project = nil
             self.library = target
-            self.projects = projects
-            self.folders = folders
+            self.publishCatalog(snapshot)
+            self.readSession()
             self.search = ""
             self.filter = .all
-            self.legacyCount = target.root == Library.standardRoot ? (try? target.legacyCount()) ?? 0 : 0
+            self.checkLegacy()
             target.rememberLocation(in: self.preferences)
             applyPreferences()
             self.status = location.existing ? "已切换项目库" : "项目库已复制并切换，原库保留在原位置"
@@ -929,6 +1030,7 @@ enum Destination: Equatable {
             let id = try await work.value
             guard self.project?.id == item.id, self.library === lib else { return false }
             self.project?.version = id
+            self.recordSession()
             self.autoVersion = kind == "auto" ? id : nil
             self.lastSaved = snapshot
             self.lastName = item.name
@@ -944,7 +1046,7 @@ enum Destination: Equatable {
     }
 
     private func readyToSwitch(_ retry: @escaping @MainActor () -> Void) -> Bool {
-        guard busy == nil else { return false }
+        guard busy == nil, catalogTask == nil else { return false }
         guard mayLeaveProject else { return false }
         finishInteraction()
         guard hasPendingSave else { return true }
@@ -959,6 +1061,7 @@ enum Destination: Equatable {
         return false
     }
     private func reset() {
+        dismissSession()
         filmSession?.shutdown()
         showingFilm = false
         filmSession = nil
@@ -1028,15 +1131,14 @@ enum Destination: Equatable {
         let lib = library
         do {
             let (projects, folders) = try await Task.detached(priority: .userInitiated) {
-                let result = (try lib.list(), try lib.folders())
+                let result = try lib.catalog()
                 try? lib.collect()
                 return result
             }.value
             guard project?.id == item.id, publication == snapshot, project?.name == item.name else { return }
             reset()
             project = nil
-            if self.projects != projects { self.projects = projects }
-            if self.folders != folders { self.folders = folders }
+            publishCatalog((projects, folders))
         } catch {
             report(error)
             status = "返回失败，当前项目已保留"
@@ -1052,7 +1154,7 @@ enum Destination: Equatable {
     }
     func run<T: Sendable>(_ label: String, navigation: ProjectNavigation? = nil,
         work: @escaping @Sendable () async throws -> T, done: @escaping (T) -> Void) {
-        guard self.navigation != .returning else { return }
+        guard self.navigation != .returning, catalogTask == nil else { return }
         let token = UUID()
         request = token
         job?.cancel()
@@ -1080,18 +1182,18 @@ enum Destination: Equatable {
     }
     func cancelWork() {
         retryOpen = nil
-        guard navigation != .returning else { return }
+        guard navigation != .returning, catalogTask == nil else { return }
         request = UUID()
         job?.cancel()
         job = nil
         navigation = nil
         busy = nil
     }
-    func open(_ item: Project, version: Int64? = nil) {
-        guard readyToSwitch({ self.open(item, version: version) }) else { return }
+    func open(_ item: Project, version: Int64? = nil, preferredPage: UUID? = nil) {
+        guard readyToSwitch({ self.open(item, version: version, preferredPage: preferredPage) }) else { return }
         let lib = library
-        let id = preferences.string(forKey: "current-page." + item.id).flatMap(UUID.init(uuidString:))
-        retryOpen = { [weak self] in self?.open(item, version: version) }
+        let id = preferredPage ?? preferences.string(forKey: "current-page." + item.id).flatMap(UUID.init(uuidString:))
+        retryOpen = { [weak self] in self?.open(item, version: version, preferredPage: preferredPage) }
         run(
             "正在打开项目…", navigation: .opening(item.id),
             work: {
@@ -1106,20 +1208,21 @@ enum Destination: Equatable {
                 return (updated, doc, sources)
             }
         ) { project, doc, bank in
-            self.enter(project, doc, bank)
+            self.enter(project, doc, bank, preferredPage: id)
         }
     }
-    func enter(_ p: Project, _ document: Publication, _ bank: ResourceSet) {
+    func enter(_ p: Project, _ document: Publication, _ bank: ResourceSet, preferredPage: UUID? = nil) {
         reset()
         var item = p
         item.pageCount = document.pages.count
         project = item
         publication = document
-        if let saved = preferences.string(forKey: positionKey),
+        if let saved = preferredPage?.uuidString ?? preferences.string(forKey: positionKey),
             let index = document.pages.firstIndex(where: { $0.id.uuidString == saved })
         {
             pageIndex = index
         }
+        recordSession()
         sources = bank.selected(doc)
         library.assets.decoded.activate(sources)
         lastSaved = publication
@@ -1212,9 +1315,12 @@ enum Destination: Equatable {
     }
     func migrate(from url: URL) {
         let lib = library
-        run("正在复制旧项目及历史…", work: { try lib.migrate(url) }) { n in
-            self.refresh()
-            self.legacyCount = (try? self.library.legacyCount()) ?? 0
+        run("正在复制旧项目及历史…", work: {
+            let n = try lib.migrate(url)
+            return (n, try lib.catalog())
+        }) { n, snapshot in
+            self.publishCatalog(snapshot)
+            self.checkLegacy()
             self.search = ""
             self.filter = .all
             self.status = "已导入 \(n) 个项目"
@@ -1283,6 +1389,7 @@ extension Studio {
             canvas.needsDisplay = true
         }
         if project != nil {
+            recordSession()
             if publication.multi {
                 preferences.set(currentPage.id.uuidString, forKey: positionKey)
             } else {
@@ -1403,10 +1510,12 @@ extension Studio {
         updateSaveState()
     }
 
+    // True means accepted. Size-increasing changes are committed only after
+    // the complete candidate has been encoded successfully on a worker.
     @discardableResult
     func applyProjectChange(
         _ change: ProjectChange, name: String, target: UUID? = nil,
-        replay: HistoryCoordinator.Entry? = nil, forward: Bool = false
+        replay: HistoryCoordinator.Entry? = nil, forward: Bool = false, applied: (() -> Void)? = nil
     ) -> Bool {
         guard busy == nil, sheet == nil else { return false }
         finishInteraction()
@@ -1415,33 +1524,55 @@ extension Studio {
         do {
             let inverse = try change.apply(to: &next)
             guard next != publication else { return false }
+            let ticket = revision, owner = project?.id
+            func commit() {
+                guard self.project?.id == owner, self.revision == ticket, self.currentPage.id == active else {
+                    self.warning = "校验期间项目已改变，本次修改未应用。"
+                    return
+                }
+                self.commitProjectChange(change, next: next, inverse: inverse, name: name,
+                                         target: target, replay: replay, forward: forward)
+                applied?()
+            }
             if replay == nil {
                 switch change {
-                case .insert, .fonts, .rename: _ = try next.encoded()
+                case .insert, .fonts, .rename:
+                    run("正在校验项目…", navigation: .validating, work: { [next] in
+                        _ = try next.encoded()
+                    }) { commit() }
+                    return true
                 case .move, .remove: break
                 case .film: try next.film?.validate()
                 }
             }
-            let retained = next.pages.firstIndex { $0.id == active }
-            let focus = retained == nil ? active : nil
-            let index =
-                target.flatMap { id in next.pages.firstIndex { $0.id == id } }
-                ?? retained ?? min(pageIndex, next.pages.count - 1)
-            if let replay {
-                history.finish(replay, inverse: .structure(inverse), forward: forward, focus: focus)
-            } else {
-                history.record(.structure(inverse), action: name, focus: focus)
-            }
-            if case .film = change {
-                publication = next
-                updateSaveState()
-            } else {
-                storeSession()
-                replaceBook(next, index: index)
-            }
-            pruneSessions()
+            commit()
             return true
         } catch { report(error); return false }
+    }
+
+    private func commitProjectChange(
+        _ change: ProjectChange, next: Publication, inverse: ProjectChange, name: String,
+        target: UUID?, replay: HistoryCoordinator.Entry?, forward: Bool
+    ) {
+        let active = currentPage.id
+        let retained = next.pages.firstIndex { $0.id == active }
+        let focus = retained == nil ? active : nil
+        let index =
+            target.flatMap { id in next.pages.firstIndex { $0.id == id } }
+            ?? retained ?? min(pageIndex, next.pages.count - 1)
+        if let replay {
+            history.finish(replay, inverse: .structure(inverse), forward: forward, focus: focus)
+        } else {
+            history.record(.structure(inverse), action: name, focus: focus)
+        }
+        if case .film = change {
+            publication = next
+            updateSaveState()
+        } else {
+            storeSession()
+            replaceBook(next, index: index)
+        }
+        pruneSessions()
     }
 
     var acceptsInitialPages: Bool {
@@ -1461,6 +1592,11 @@ extension Studio {
     func appendPages(_ incoming: [PublicationPage], first: SourceImage?) {
         guard !incoming.isEmpty else { return }
         if project == nil { newProject() }
+        func installFirst() {
+            guard let first, self.currentPage.id == incoming.first?.id, let ref = self.currentPage.artwork.base?.ref,
+                  self.sources[ref] == nil else { return }
+            self.loadCurrentPage(prepared: ResourceSet(values: [ref: first]))
+        }
         if acceptsInitialPages {
             // The untouched editor is a placeholder, not an extra blank page.
             if project?.name == "未命名项目" {
@@ -1470,14 +1606,11 @@ extension Studio {
             history = HistoryCoordinator()
             sessions.removeAll()
             replaceBook(Publication(pages: incoming), index: 0)
+            installFirst()
         } else {
             applyProjectChange(
                 .insert(incoming, PageSlot(publication.pages, at: pageCount)),
-                name: "添加 \(incoming.count) 页", target: incoming.first?.id)
-        }
-        if let first, currentPage.id == incoming.first?.id, let ref = currentPage.artwork.base?.ref, sources[ref] == nil
-        {
-            loadCurrentPage(prepared: ResourceSet(values: [ref: first]))
+                name: "添加 \(incoming.count) 页", target: incoming.first?.id, applied: installFirst)
         }
     }
 

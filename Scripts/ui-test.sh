@@ -5,7 +5,18 @@ mkdir -p .build
 dir=$(mktemp -d "$PWD/.build/tour.XXXXXXXX")
 echo "$dir"
 if [[ "${2:-}" == "--reduced" ]]; then export MANGA_STUDIO_TEST_REDUCED=1; fi
-if [[ "${1:-}" == "--updates" ]]; then
+if [[ "${1:-}" == "--recovery" ]]; then
+  mkdir -p "$dir/fixtures"
+  cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
+  MANGA_RECOVERY_RUN=$(uuidgen)
+  export MANGA_RECOVERY_RUN
+  for phase in interrupt resume clean; do
+    MANGA_RECOVERY_PHASE="$phase" MANGA_STUDIO_TEST_ROOT="$dir" MANGA_STUDIO_UI_CHECK=1 \
+      .build/Build/Products/Debug/漫格.app/Contents/MacOS/漫格
+    if [[ "$phase" == interrupt ]]; then test -s "$dir/page.txt"; else test "$(cat "$dir/$phase.txt")" = ok; fi
+  done
+  exit 0
+elif [[ "${1:-}" == "--updates" ]]; then
   export MANGA_STUDIO_UPDATES_CHECK=1
 elif [[ "${1:-}" == "--shapes" ]]; then
   mkdir -p "$dir/fixtures"

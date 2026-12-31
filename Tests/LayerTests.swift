@@ -87,6 +87,7 @@ extension Checks {
         try check(studio.doc.groups.isEmpty && studio.doc.layers.count == 2)
         studio.goToPage(1)
         studio.pasteLayers(from: board)
+        try await settled(studio)
         try check(studio.doc.layers.count == 2 && studio.selectedIDs.count == 2 && studio.doc.groups.count == 1)
         let pasted = studio.doc
         try check(pasted.groups[0].members == pasted.layers.map(\.id) && pasted.groups[0].id != grouped.groups[0].id)
@@ -98,6 +99,7 @@ extension Checks {
             try check((tip - expected).length < 0.001)
         }
         studio.pasteLayers(from: board)
+        try await settled(studio)
         try check(studio.doc.layers[2].pose.pos == pasted.layers[0].pose.pos + CGPoint(x: 12, y: 12))
         studio.undo()
         try check(studio.doc == pasted)
@@ -106,6 +108,7 @@ extension Checks {
         await studio.home()
         studio.newProject()
         studio.pasteLayers(from: board)
+        try await settled(studio)
         try check(studio.doc.layers.isEmpty && studio.layerClipboard == nil)
         let img = try Raster.make(CGSize(width: 100, height: 200)) { c in
             c.fill(CGRect(x: 0, y: 0, width: 100, height: 200), color: "#336688".ink)
