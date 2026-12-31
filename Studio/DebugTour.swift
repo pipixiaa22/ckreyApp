@@ -3,6 +3,7 @@
 
     // Opt-in integration run using only a fresh disposable library.
     @MainActor enum DebugTour {
+        static let updateDomain = "MangaStudio.updates." + UUID().uuidString
         static var active = false
         static func start(window: NSWindow, studio: Studio) {
             guard !active, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] != nil,
@@ -37,6 +38,21 @@
                     }
                     NSApp.appearance = NSAppearance(named: .darkAqua)
                     window.setContentSize(.init(width: 1240, height: 800))
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
+                        defer { UserDefaults.standard.removePersistentDomain(forName: updateDomain) }
+                        studio.showSettings(.updates)
+                        try await capture("updates")
+                        await studio.updates.check(manual: true)?.value
+                        try await capture("updates-result")
+                        studio.sheet = nil
+                        for _ in 0..<100 where window.attachedSheet != nil {
+                            try await Task.sleep(for: .milliseconds(20))
+                        }
+                        if case .failed(let reason) = studio.updates.status { throw StudioError(reason) }
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
                     // Interactive inspection only. Opens the video workspace
                     // with the bundled story. Never clicks export or upload.
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_FILM_PREVIEW"] == "1" {

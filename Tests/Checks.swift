@@ -14,6 +14,7 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
     }
     static func run() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        try await softwareUpdates()
         Lettering.registerFonts()
         if CommandLine.arguments.contains("--film-benchmark") {
             try await FilmBench.run(root)

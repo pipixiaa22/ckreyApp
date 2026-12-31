@@ -56,6 +56,7 @@ enum Destination: Equatable {
     @Published private(set) var library: Library
     @Published private(set) var shortcuts: Shortcuts
     private let preferences: UserDefaults
+    let updates: SoftwareUpdates
 
     // Effect layers have no display-name field in older projects. Keep the
     // inspector label local to this project, page and layer.
@@ -201,6 +202,7 @@ enum Destination: Equatable {
     init(library: Library, preferences: UserDefaults = .standard) {
         self.library = library
         self.preferences = preferences
+        updates = SoftwareUpdates(defaults: preferences)
         bubbleShelf = BubbleShelf.load(preferences)
         shortcuts = Shortcuts(preferences: preferences)
         refresh()
@@ -316,7 +318,9 @@ enum Destination: Equatable {
     func showSettings(_ pane: SettingsPane = .projects) {
         guard busy == nil else { return }
         player.stop()
+        if showingFilm { filmSession?.player.pause() }
         canvas?.finishText()
+        if pane == .updates { updates.dismissNotice() }
         sheet = .settings(pane)
     }
 

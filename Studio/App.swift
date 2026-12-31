@@ -46,7 +46,13 @@ struct MangaStudioApp: App {
             } else {
                 library = try Self.configuredLibrary()
             }
-            _studio = StateObject(wrappedValue: Studio(library: library))
+            var preferences = UserDefaults.standard
+            #if DEBUG
+                if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
+                    preferences = UserDefaults(suiteName: DebugTour.updateDomain)!
+                }
+            #endif
+            _studio = StateObject(wrappedValue: Studio(library: library, preferences: preferences))
         } catch {
             let alert = NSAlert(error: error)
             alert.informativeText = "无法打开本地项目库，请检查存储空间和读写权限。\(error.localizedDescription)"
@@ -192,6 +198,14 @@ struct StudioRoot: View {
             .studioAnimation(StudioMotion.change, value: studio.busy != nil && (studio.navigation == nil || showNavigationProgress))
         }
         .frame(minWidth: 980, minHeight: 640)
+        .overlay(alignment: .topTrailing) {
+            if !MangaStudioApp.isMeasuring && ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil {
+                UpdateNotice(
+                    updates: studio.updates,
+                    canShowNotice: studio.sheet == nil && studio.busy == nil && !studio.showingFilm && studio.warning == nil,
+                    onOpenUpdates: { [studio] in studio.showSettings(.updates) })
+            }
+        }
         .task {
             guard !MangaStudioApp.isMeasuring, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil else { return }
             while !Task.isCancelled {
@@ -283,7 +297,13 @@ struct StudioCommands: Commands {
     }
 
     var body: some Commands {
-        CommandGroup(replacing: .appInfo) { Button("关于漫格") { studio.sheet = .about }.disabled(unavailable) }
+        CommandGroup(replacing: .appInfo) {
+            Button("关于漫格") { studio.sheet = .about }.disabled(unavailable)
+            Button("检查更新…") {
+                studio.showSettings(.updates)
+                studio.updates.check(manual: true)
+            }.disabled(unavailable || (studio.showingFilm && studio.filmSession?.panel != nil))
+        }
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { studio.showSettings() }.keyboardShortcut(",").disabled(unavailable)
         }
@@ -333,12 +353,10 @@ struct StudioCommands: Commands {
         }
         CommandGroup(replacing: .help) {
             Button("键盘快捷键") { studio.sheet = .help }.keyboardShortcut("/").disabled(unavailable)
-            Link("帮助与文档", destination: URL(string: "https://longweekendlabs.app/apps/speech-bubble-editor/")!)
-            Link("上游项目主页", destination: URL(string: "https://github.com/longweekendlabs/speech-bubble-editor")!)
-            Link(
-                "上游版本与更新",
-                destination: URL(string: "https://github.com/longweekendlabs/speech-bubble-editor/releases/latest")!)
-            Link("向上游反馈", destination: URL(string: "https://github.com/longweekendlabs/speech-bubble-editor/issues")!)
+            Link("帮助与文档", destination: StudioRelease.help)
+            Link("漫格源代码", destination: StudioRelease.homepage)
+            Link("漫格发布记录", destination: StudioRelease.releases)
+            Link("反馈问题", destination: StudioRelease.issues)
         }
     }
 }
@@ -369,11 +387,9 @@ struct HelpSheet: View {
                 Text("基于 Speech Bubble Editor 4.6.0\n© 2026 Long Weekend Labs · GNU GPL v3").multilineTextAlignment(
                     .center)
                 HStack {
-                    Link("项目主页", destination: URL(string: "https://longweekendlabs.app/apps/speech-bubble-editor/")!)
-                    Link("源代码", destination: URL(string: "https://github.com/longweekendlabs/speech-bubble-editor")!)
-                    Link(
-                        "反馈",
-                        destination: URL(string: "https://github.com/longweekendlabs/speech-bubble-editor/issues")!)
+                    Link("使用说明", destination: StudioRelease.help)
+                    Link("源代码", destination: StudioRelease.homepage)
+                    Link("反馈问题", destination: StudioRelease.issues)
                     Button("许可证") {
                         if let url = Bundle.main.url(forResource: "LICENSE", withExtension: nil) {
                             NSWorkspace.shared.open(url)

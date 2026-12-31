@@ -1,6 +1,12 @@
-# 漫格 1.5 · macOS 漫画编辑与配音成片
+# 漫格 1.5.1 · macOS 漫画编辑与配音成片
 
 漫格使用 SwiftUI 和 AppKit，支持 macOS 15 及以上版本。制作漫画、导入录音、手动同步及本地输出都可以离线完成。云端配音和创作者中心交接按需联网。Release 构建包含 Apple Silicon 和 Intel 两种架构。本次实机验证使用 Apple M5。
+
+## 软件更新
+
+在「漫格 → 设置 → 软件更新」查看当前版本。自动检查默认关闭，开关立即生效，点「取消」或切换项目库都不会改变它。开启后，漫格只在前台自动检查并在窗口内提示新版。检查成功后 24 小时内不再自动检查，网络或解析失败后至少等 1 小时再试。随时可从「漫格 → 检查更新…」手动检查。
+
+更新来源为 [漫格 GitHub Releases](https://github.com/pipixiaa22/ckreyApp/releases)。仅查询最新正式版，不发送作品、录音和账号密钥。发现新版时可在浏览器下载 DMG 或查看发布说明。下载完成后保存作品并退出漫格，打开镜像，将新版本拖入「应用程序」替换旧版。不会自动下载或安装。若有多个安装包，优先提供通用版，其次提供匹配当前运行架构的版本。无法确定时，请在发布页选择。
 
 ## 打开与迁移
 
@@ -202,7 +208,9 @@ Scripts/package.sh --built
 open "dist/漫格.app"
 ```
 
-若希望与旧版本并存，可用 `Scripts/package.sh --built --side-by-side` 输出到 `dist/漫格-1.5`。
+若希望与旧版本并存，可用 `Scripts/package.sh --built --side-by-side` 输出到 `dist/漫格-1.5.1`。
+
+后续发布时，请在 `Studio.xcconfig` 中提升 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`。GitHub 正式版标签须与前者一致，如 `v1.5.2`。附上一个通用 DMG 并标为最新正式版。仅改变构建号不会触发版本提示。可用 `Scripts/ui-test.sh --updates` 在独立测试库中验证设置页和公开更新源，此项需要联网。
 
 构建目录为 `.build/Build/Products/Release`，打包输出到仓库的 `dist`。本目录提供 fonts、icons/icon.icns、LICENSE、DouyinImport 和 Examples。搬迁开发目录后请重新构建，避免沿用旧的 .build 缓存。如 Chrome 曾加载旧目录中的扩展，请在扩展管理页重新加载新位置的 DouyinImport 文件夹。开发使用 Xcode 27.3、Swift 6.4.4，Swift 语言模式为 5。
 

@@ -1,7 +1,17 @@
 import AppKit
 import SwiftUI
 
-enum SettingsPane: String, CaseIterable { case projects = "项目存储", shortcuts = "快捷键" }
+enum SettingsPane: String, CaseIterable {
+    case projects = "项目存储", shortcuts = "快捷键", updates = "软件更新"
+
+    var symbol: String {
+        switch self {
+        case .projects: "folder"
+        case .shortcuts: "keyboard"
+        case .updates: "arrow.triangle.2.circlepath"
+        }
+    }
+}
 
 struct StudioSettings: View {
     @ObservedObject var studio: Studio
@@ -33,10 +43,10 @@ struct StudioSettings: View {
                     Spacer()
                 }.frame(height: 28)
                 ZStack(alignment: .topLeading) {
-                    if pane == .projects {
-                        ScrollView { storage.padding(.trailing, 4) }
-                    } else {
-                        shortcutControls
+                    switch pane {
+                    case .projects: ScrollView { storage.padding(.trailing, 4) }
+                    case .shortcuts: shortcutControls
+                    case .updates: UpdateSettings(updates: studio.updates)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -51,7 +61,9 @@ struct StudioSettings: View {
                     }
                     Spacer()
                     Button("取消") { studio.sheet = nil }.keyboardShortcut(.cancelAction)
-                    Button("保存设置") { studio.applySettings(bindings, location: location) }
+                    Button("保存设置") {
+                        studio.applySettings(bindings, location: location)
+                    }
                         .keyboardShortcut(.defaultAction).disabled(recording != nil)
                 }
             }.padding(.horizontal, 24).padding(.vertical, 20)
@@ -74,7 +86,7 @@ struct StudioSettings: View {
                     pane = item
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: item == .projects ? "folder" : "keyboard").frame(width: 19)
+                        Image(systemName: item.symbol).frame(width: 19)
                         Text(item.rawValue).fontWeight(.medium)
                         Spacer(minLength: 0)
                     }
