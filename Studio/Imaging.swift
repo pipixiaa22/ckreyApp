@@ -171,6 +171,9 @@ struct ResourceSet {
 final class Filters: @unchecked Sendable {
     static let shared = Filters()
     // Work in sRGB to match the legacy contrast and darkening curves.
+    #if DEBUG
+        private(set) var mainReadbacks = 0
+    #endif
     private let ci = CIContext(options: [
         .workingColorSpace: Raster.rgb, .outputColorSpace: Raster.rgb, .cacheIntermediates: false,
     ])
@@ -197,9 +200,31 @@ final class Filters: @unchecked Sendable {
     }
     func clear() {
         cache.removeAllObjects()
+        RenderCache.shared.clear()
         ci.clearCaches()
         Self.software.clearCaches()
     }
+    static func process(_ input: CIImage, extent rect: CGRect, recipe a: Adjustments,
+                        pixel: CGFloat = 0, blur: CGFloat = 0) -> CIImage {
+        var im = a.colorCorrect(input, extent: rect)
+        if a.darken > 0 {
+            let d = 1 - CGFloat(a.darken) / 100
+            im = im.applyingFilter(
+                "CIColorMatrix",
+                parameters: [
+                    "inputRVector": CIVector(x: d, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: d, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: d, w: 0),
+                ])
+        }
+        let r = CGFloat(a.blur) * 0.00045 * rect.size.short + blur
+        if r > 0 { im = im.clampedToExtent().applyingGaussianBlur(sigma: r).cropped(to: rect) }
+        if pixel > 0 {
+            im = im.clampedToExtent().applyingFilter(
+                "CIPixellate", parameters: [kCIInputScaleKey: max(2, pixel)])
+        }
+        return im
+    }
+
     func image(
         _ image: CGImage, key: String?, recipe a: Adjustments, maxEdge: Int = 0,
         pixel: CGFloat = 0, blur: CGFloat = 0
@@ -212,22 +237,11 @@ final class Filters: @unchecked Sendable {
         if scale < 1 { im = im.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
         let rect = CGRect(
             x: 0, y: 0, width: max(1, im.extent.width.rounded()), height: max(1, im.extent.height.rounded()))
-        im = a.colorCorrect(im, extent: rect)
-        if a.darken > 0 {
-            let d = 1 - CGFloat(a.darken) / 100
-            im = im.applyingFilter(
-                "CIColorMatrix",
-                parameters: [
-                    "inputRVector": CIVector(x: d, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: d, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: d, w: 0),
-                ])
-        }
+        im = Self.process(im, extent: rect, recipe: a, pixel: pixel * scale, blur: blur * scale)
         let r = CGFloat(a.blur) * 0.00045 * rect.size.short + blur * scale
-        if r > 0 { im = im.clampedToExtent().applyingGaussianBlur(sigma: r).cropped(to: rect) }
-        if pixel > 0 {
-            im = im.clampedToExtent().applyingFilter(
-                "CIPixellate", parameters: [kCIInputScaleKey: max(2, pixel * scale)])
-        }
+        #if DEBUG
+            if Thread.isMainThread { mainReadbacks += 1 }
+        #endif
         guard let out = ci.createCGImage(im, from: rect) ?? Self.software.createCGImage(im, from: rect)
             ?? cpu(image, rect.size, a, pixel * scale, r) else {
             // A redaction must never silently expose its source on a filter failure.

@@ -96,6 +96,7 @@ struct ValueRow: View {
     let unit: String
     let editing: (Bool) -> Void
     let symbols: PhotoScale?
+    @State private var reading: CGFloat?
     init(
         _ title: String, _ binding: Binding<CGFloat>, _ range: ClosedRange<CGFloat>, step: CGFloat = 1,
         unit: String = "", symbols: PhotoScale? = nil, editing: @escaping (Bool) -> Void = { _ in }
@@ -129,13 +130,17 @@ struct ValueRow: View {
                     get: { limited.wrappedValue },
                     set: { v in
                         limited.wrappedValue = (v / step).rounded() * step
-                    }), in: range, onEditingChanged: editing
+                        if reading != nil { reading = limited.wrappedValue }
+                    }), in: range, onEditingChanged: { active in
+                        if symbols != nil { reading = active ? limited.wrappedValue : nil }
+                        editing(active)
+                    }
             ).controlSize(.small).accessibilityLabel(title)
             if let symbols { symbols.icon(high: true) }
             TextField(
                 title,
                 value: Binding<Double>(
-                    get: { Double(limited.wrappedValue) }, set: { limited.wrappedValue = CGFloat($0) }),
+                    get: { Double(reading ?? limited.wrappedValue) }, set: { limited.wrappedValue = CGFloat($0) }),
                 format: .number.precision(.fractionLength(0...(step < 1 ? 1 : 0))).grouping(.never)
             )
             .font(.system(.callout, design: .monospaced)).multilineTextAlignment(.center)
@@ -362,6 +367,20 @@ struct TransformInspector: View {
     }
 }
 
+@MainActor final class AdjustmentReadout: ObservableObject {
+    private var last = 0.0
+    @Published private(set) var displayed: Adjustments?
+    var recipe: Adjustments? {
+        didSet {
+            guard oldValue != recipe else { return }
+            let now = CACurrentMediaTime()
+            guard recipe == nil || now - last >= 0.050 else { return }
+            last = now
+            displayed = recipe
+        }
+    }
+}
+
 struct AdjustInspector: View {
     @ObservedObject var studio: Studio
     @GestureState private var comparing = false
@@ -382,7 +401,7 @@ struct AdjustInspector: View {
     var body: some View {
         if let a = studio.adjusted, let ref {
             SectionBox("调整颜色") {
-                LevelsControl(studio: studio, image: studio.sources[ref], ref: ref, recipe: a)
+                LevelsControl(studio: studio, changes: studio.adjustedPreview, image: studio.sources[ref], ref: ref, committed: a)
                     .disabled(studio.loadingPage || studio.resourceProblem != nil)
                     .id(studio.currentPage.id.uuidString + ref.asset)
                 Divider()

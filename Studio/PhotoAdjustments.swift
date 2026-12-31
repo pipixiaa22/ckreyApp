@@ -1,4 +1,8 @@
+import AppKit
+import Metal
+import QuartzCore
 import CoreImage
+import Accelerate
 import Foundation
 
 struct InputLevels: Codable, Hashable {
@@ -47,6 +51,33 @@ struct PhotoHistogram {
         guard let context = try? Raster.context(image.size.scaled(factor)), let data = context.data else { return }
         context.picture(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
         context.flush()
+        // The drawing context is premultiplied BGRA. With full coverage,
+        // Accelerate counts the channels and computes the same rounded luma.
+        var pixels = vImage_Buffer(data: data, height: vImagePixelCount(context.height),
+                                   width: vImagePixelCount(context.width), rowBytes: context.bytesPerRow)
+        var bins = [vImagePixelCount](repeating: 0, count: 1024)
+        let status = bins.withUnsafeMutableBufferPointer { values in
+            var addresses = (0..<4).map { values.baseAddress?.advanced(by: $0 * 256) }
+            return vImageHistogramCalculation_ARGB8888(&pixels, &addresses, vImage_Flags(kvImageNoFlags))
+        }
+        if status == kvImageNoError, bins[1023] == context.width * context.height {
+            var mono = [UInt8](repeating: 0, count: context.width * context.height)
+            var luma = [vImagePixelCount](repeating: 0, count: 256)
+            let ok = mono.withUnsafeMutableBytes { raw -> Bool in
+                var gray = vImage_Buffer(data: raw.baseAddress, height: pixels.height, width: pixels.width, rowBytes: context.width)
+                let matrix: [Int16] = [19, 183, 54, 0]
+                return vImageMatrixMultiply_ARGB8888ToPlanar8(&pixels, &gray, matrix, 256, nil, 128, 0) == kvImageNoError
+                    && vImageHistogramCalculation_Planar8(&gray, &luma, 0) == kvImageNoError
+            }
+            if ok {
+                for i in 0..<256 {
+                    for c in 0..<3 { rgb[c][i] = 255 * Int(bins[(2 - c) * 256 + i]) }
+                    luminance[i] = 255 * Int(luma[i])
+                }
+                return
+            }
+        }
+        // Transparent assets must retain alpha-weighted straight RGB.
         for y in 0..<context.height {
             let row = data.advanced(by: y * context.bytesPerRow).assumingMemoryBound(to: UInt8.self)
             for x in stride(from: 0, to: context.width * 4, by: 4) {
@@ -214,5 +245,246 @@ extension Studio {
         samplingWhite = false
         adjust(recipe)
         return true
+    }
+}
+
+
+/// The worker owns the private texture and Core Image context. Submit only
+/// the latest recipe, never wait on the main thread for a drawable or GPU.
+private final class PhotoPipeline: @unchecked Sendable {
+    let device: MTLDevice
+    private let commands: MTLCommandQueue
+    private let queue = DispatchQueue(label: "manga.photo.preview", qos: .userInitiated)
+    private let lock = NSLock()
+    private var generation = 0
+    private var source: CIImage?
+    private lazy var context = CIContext(mtlCommandQueue: commands, options: [
+        .workingColorSpace: Raster.rgb, .outputColorSpace: Raster.rgb, .cacheIntermediates: false
+    ])
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue() else { return nil }
+        self.device = device
+        self.commands = commands
+    }
+
+    func invalidate() {
+        lock.withLock { generation += 1 }
+        queue.async { [weak self] in self?.source = nil }
+    }
+
+    func render(_ input: CGImage, _ recipe: Adjustments, on layer: CAMetalLayer,
+                finished: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let ticket = lock.withLock { generation += 1; return generation }
+        queue.async { [weak self] in
+            guard let self, self.lock.withLock({ self.generation == ticket }) else { return }
+            autoreleasepool {
+                guard let buffer = self.commands.makeCommandBuffer(), let drawable = layer.nextDrawable() else {
+                    Task { @MainActor in finished(false) }
+                    return
+                }
+                let w = drawable.texture.width, h = drawable.texture.height
+                let rect = CGRect(x: 0, y: 0, width: w, height: h)
+                if self.source == nil {
+                    let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+                        width: w, height: h, mipmapped: false)
+                    spec.storageMode = .private
+                    spec.usage = [.shaderRead, .shaderWrite, .renderTarget]
+                    guard let tex = self.device.makeTexture(descriptor: spec) else {
+                        Task { @MainActor in finished(false) }
+                        return
+                    }
+                    let image = CIImage(cgImage: input).transformed(by:
+                        CGAffineTransform(scaleX: rect.width / input.size.width, y: rect.height / input.size.height))
+                    self.context.render(image, to: tex, commandBuffer: buffer, bounds: rect, colorSpace: Raster.rgb)
+                    self.source = CIImage(mtlTexture: tex, options: [.colorSpace: Raster.rgb])
+                }
+                guard let source = self.source else {
+                    Task { @MainActor in finished(false) }
+                    return
+                }
+                let result = Filters.process(source, extent: rect, recipe: recipe).oriented(.downMirrored)
+                self.context.render(result, to: drawable.texture, commandBuffer: buffer, bounds: rect, colorSpace: Raster.rgb)
+                buffer.present(drawable)
+                buffer.addCompletedHandler { command in
+                    let ok = command.status == .completed
+                    Task { @MainActor in finished(ok) }
+                }
+                buffer.commit()
+            }
+        }
+    }
+}
+
+/// Three planes preserve occlusion. The two static bands are built only
+/// once on a worker; the middle one is displayed directly by Core Animation.
+@MainActor final class PhotoPreview: NSView {
+    private let metal = CAMetalLayer()
+    private let pipeline: PhotoPipeline
+    private let input: CGImage
+    private var ready = false
+    private var scheduled: Adjustments?
+    private var setup: Task<Void, Never>?
+    private var pressure: NSObjectProtocol?
+    private(set) var presented = 0
+    let target: Selection
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init?(canvas: StudioCanvas, target: Selection) {
+        let studio = canvas.studio
+        let art = studio.currentPage.artwork
+        let store = studio.library.assets.decoded
+        let area = canvas.artwork.intersection(canvas.bounds)
+        guard !area.isEmpty, store.canPrefetch, art.videos.isEmpty, let pipeline = PhotoPipeline() else { return nil }
+        self.pipeline = pipeline
+        self.target = target
+        let retina = canvas.window?.backingScaleFactor ?? 2
+        let zoom = canvas.scale, origin = canvas.origin - area.origin
+        let screen = CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: zoom, y: zoom)
+        let pixels = area.size.scaled(retina)
+        guard pixels.width * pixels.height <= 10_000_000 else { return nil }
+        let placement: CGAffineTransform
+        let size: CGSize
+        var lower = art
+        var first = 0
+        var panelPath: CGPath?
+        var border: (CGColor, CGFloat)?
+        var opacity: CGFloat = 1
+        switch target {
+        case .panel(let i):
+            guard let page = art.page, page.panels.indices.contains(i), let ref = page.panels[i].image,
+                  let source = studio.sources.values[ref] else { return nil }
+            input = source.image
+            var t = screen
+            panelPath = page.path(i).copy(using: &t)
+            border = (page.style.border_color.ink, zoom * (page.split ? CGFloat(page.layout.split_border) : page.style.border_width))
+            let r = page.panels[i].target(source.originalSize)
+            placement = screen.translatedBy(x: r.minX, y: r.minY)
+            size = r.size
+            if page.panels[i].crop[0] >= 0.9999 || page.style.image_background != "blur" {
+                lower.page?.panels[i].image = nil
+            }
+        case .base, .right, .layer:
+            guard var element = art.element(target), element.pose.visible, let ref = element.media.image,
+                  let image = studio.sources[ref] else { return nil }
+            input = image
+            size = element.media.size
+            opacity = element.pose.opacity
+            var transform = element.pose.transform.concatenating(screen)
+            if element.media.flip_h { transform = transform.translatedBy(x: size.width, y: 0).scaledBy(x: -1, y: 1) }
+            if element.media.flip_v { transform = transform.translatedBy(x: 0, y: size.height).scaledBy(x: 1, y: -1) }
+            placement = transform
+            element.pose.visible = false
+            lower.replace(element)
+            if case .layer = target, let i = art.layers.firstIndex(where: { $0.id == element.id }) { first = i + 1 }
+        default: return nil
+        }
+        super.init(frame: area)
+        wantsLayer = true
+        setAccessibilityElement(false)
+        guard let host = layer else { return nil }
+        host.masksToBounds = true
+        let back = CALayer(), front = CALayer(), clip = CALayer()
+        for plane in [back, clip, front] {
+            plane.frame = bounds
+            plane.contentsScale = retina
+            host.addSublayer(plane)
+        }
+        if let path = panelPath, let (color, width) = border {
+            let mask = CAShapeLayer()
+            mask.frame = bounds
+            mask.path = path
+            clip.mask = mask
+            let line = CAShapeLayer()
+            line.frame = bounds
+            line.path = path
+            line.lineWidth = width * 2
+            line.fillColor = nil
+            line.strokeColor = color
+            clip.addSublayer(line)
+        }
+        metal.device = pipeline.device
+        metal.pixelFormat = .bgra8Unorm
+        metal.colorspace = Raster.rgb
+        metal.framebufferOnly = false
+        metal.isOpaque = false
+        metal.opacity = Float(opacity)
+        metal.anchorPoint = .zero
+        metal.position = .zero
+        metal.bounds = CGRect(origin: .zero, size: size)
+        metal.setAffineTransform(placement)
+        let span = CGRect(origin: .zero, size: size).applying(placement).size.long
+        let factor = min(1, min(4096, span * retina) / input.size.long)
+        metal.drawableSize = CGSize(width: max(1, (CGFloat(input.width) * factor).rounded()),
+                                    height: max(1, (CGFloat(input.height) * factor).rounded()))
+        clip.insertSublayer(metal, at: 0)
+        host.opacity = 0
+        let bank = studio.sources
+        let edge = Int((canvas.artwork.size.long * retina).bounded(512, 4096))
+        let task = Task.detached(priority: .userInitiated) { [lower, first] in
+            let base = Renderer(doc: lower, sources: bank, previewEdge: edge, scale: zoom * retina)
+            let full = Renderer(doc: art, sources: bank, previewEdge: edge, scale: zoom * retina)
+            let under = try Raster.make(pixels) { c in
+                c.fill(CGRect(origin: .zero, size: pixels), color: NSColor.white.cgColor)
+                c.scaleBy(x: retina, y: retina)
+                c.concatenate(screen)
+                base.drawBackground(c, includeCaptions: first > 0)
+                for i in 0..<first where lower.layers[i].pose.visible { base.drawLayer(lower.layers[i], i, c) }
+            }
+            try Task.checkCancellation()
+            let over = try Raster.make(pixels) { c in
+                c.scaleBy(x: retina, y: retina)
+                c.concatenate(screen)
+                if first == 0 { full.drawMeme(c) }
+                for i in first..<art.layers.count where art.layers[i].pose.visible { full.drawLayer(art.layers[i], i, c) }
+            }
+            return (under, over)
+        }
+        setup = Task { [weak self] in
+            let result = try? await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            guard let result else {
+                (self.superview as? StudioCanvas)?.discardPhoto(self)
+                return
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            back.contents = result.0
+            front.contents = result.1
+            self.ready = true
+            if self.presented > 0 { self.layer?.opacity = 1 }
+            CATransaction.commit()
+        }
+        pressure = NotificationCenter.default.addObserver(forName: ImageMemory.purge, object: nil, queue: .main) {
+            [weak self, weak canvas] note in
+            guard note.object as? ImageMemory === store else { return }
+            MainActor.assumeIsolated {
+                if let self { canvas?.discardPhoto(self) }
+            }
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+    deinit { if let pressure { NotificationCenter.default.removeObserver(pressure) } }
+
+    func update(_ recipe: Adjustments) {
+        guard scheduled != recipe else { return }
+        scheduled = recipe
+        pipeline.render(input, recipe, on: metal) { [weak self] ok in
+            guard let self, let canvas = self.superview as? StudioCanvas else { return }
+            guard ok else { canvas.discardPhoto(self); return }
+            self.presented += 1
+            if self.ready && self.layer?.opacity == 0 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.layer?.opacity = 1
+                CATransaction.commit()
+            }
+        }
+    }
+    func close() {
+        setup?.cancel()
+        pipeline.invalidate()
+        removeFromSuperview()
     }
 }

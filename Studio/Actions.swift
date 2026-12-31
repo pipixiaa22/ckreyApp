@@ -480,13 +480,22 @@ extension Studio {
         guard canEditOne, value.valid, let adjusted, value != adjusted else { return }
         if samplingWhite { samplingWhite = false }
         let target = selection
-        change("调色与模糊", merge: merge) { d in
+        func apply(_ d: inout Artwork) {
             if case .panel(let i) = target, let p = d.page, p.panels.indices.contains(i) {
                 d.page?.panels[i].settings = value
             } else if var e = d.element(target), e.kind == .media, e.media.image != nil {
                 e.media.settings = value
                 d.replace(e)
             }
+        }
+        if inGesture && !scrollingPanel {
+            var next = doc
+            apply(&next)
+            guard doc.permits(next) else { return }
+            adjustedPreview.recipe = value
+            previewInteraction(next)
+        } else {
+            change("调色与模糊", merge: merge, apply)
         }
     }
     func showAdjust() {

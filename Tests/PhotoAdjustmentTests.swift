@@ -35,6 +35,16 @@ extension Checks {
             try Pixel(filters.image(sample, key: "test-patches", recipe: recipe), x: x)
         }
         try check(filters.image(sample, key: "test-patches", recipe: .init()) === sample)
+        let opaque = try Raster.make(.init(width: 256, height: 1)) { c in
+            for i in 0..<256 {
+                c.fill(CGRect(x: i, y: 0, width: 1, height: 1),
+                       color: CGColor(srgbRed: CGFloat(i) / 255, green: 0, blue: 0, alpha: 1))
+            }
+        }
+        let accelerated = PhotoHistogram(opaque)
+        var expected = [Int](repeating: 0, count: 256)
+        for i in 0..<256 { expected[(54 * i + 128) >> 8] += 255 }
+        try check(accelerated.luminance == expected && accelerated.rgb[0].allSatisfy { $0 == 255 })
         let histogram = PhotoHistogram(sample)
         try check(histogram.luminance.reduce(0, +) == 80 * 16 * 255, "透明区域不能拉低黑点")
         guard let automatic = histogram.automatic else { throw StudioError("缺少自动色阶") }
@@ -83,6 +93,20 @@ extension Checks {
         let source = try MediaImport.prepare(image, name: "色温测试.png", store: library.assets)
         model.newProject()
         model.install([source], into: .primary)
+        var masked = model.doc
+        var area = MaskEffect()
+        area.rect = CGRect(x: 0, y: 0, width: 64, height: 48)
+        area.frame = masked.rect
+        let item = Element(.redaction(area))
+        masked.layers = [item]
+        let firstMask = try Renderer(doc: masked, sources: model.sources).image().encoded()
+        masked.base?.media.adjustments = Adjustments(darken: 80)
+        let changedMask = try Renderer(doc: masked, sources: model.sources).image().encoded()
+        try check(firstMask != changedMask)
+        library.assets.decoded.handlePressure(true)
+        try check(RenderCache.shared.masks.object(forKey: item.id.uuidString as NSString) == nil)
+        library.assets.decoded.handlePressure(false)
+        try check(try changedMask == Renderer(doc: masked, sources: model.sources).image().encoded())
         model.showAdjust()
         model.beginWhiteBalance()
         // Transparent pixels and clicks outside the picture keep the sampler active.

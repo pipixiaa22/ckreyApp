@@ -44,9 +44,10 @@
                 window.displayIfNeeded()
                 CATransaction.flush()
             }
+            let color = ProcessInfo.processInfo.environment["MANGA_COLOR_BENCH"] == "1"
             let viewport = ProcessInfo.processInfo.environment["MANGA_VIEWPORT_BENCH"] == "1"
             let layers = ProcessInfo.processInfo.environment["MANGA_LAYER_BENCH"] == "1"
-            for count in viewport || layers ? [16] : [1, 16] {
+            for count in viewport || layers || color ? [16] : [1, 16] {
                 var doc = original
                 let center = CGPoint(x: 1440, y: 810)
                 let target = bubble(1, at: center)
@@ -66,6 +67,10 @@
                 try await Task.sleep(for: .milliseconds(420))
                 display()
                 print("fixture,\(count),\(canvas.bounds.size),\(canvas.scale),\(window.backingScaleFactor)")
+                if color {
+                    try await colorBenchmark(canvas, window)
+                    return
+                }
                 if layers {
                     try await layerBenchmark(canvas, window)
                     return
@@ -117,6 +122,98 @@
                     try await Task.sleep(for: .milliseconds(100))
                 }
             }
+        }
+
+        private static func colorBenchmark(_ canvas: StudioCanvas, _ window: NSWindow) async throws {
+            let studio = canvas.studio
+            studio.select(.base)
+            studio.showAdjust()
+            let initial = studio.doc
+            for name in ["exposure", "temperature", "levels"] {
+                try await Task.sleep(for: .milliseconds(320))
+                window.displayIfNeeded()
+                var samples = [Double]()
+                let reads = Filters.shared.mainReadbacks
+                studio.sliding(true)
+                for i in 1...60 {
+                    var a = Adjustments()
+                    switch name {
+                    case "exposure": a.exposure = i - 30
+                    case "temperature": a.temperature = i - 30
+                    default: a.levels = InputLevels(black: i, mid: 128, white: 255)
+                    }
+                    let start = CACurrentMediaTime()
+                    studio.adjust(a)
+                    canvas.sync()
+                    window.displayIfNeeded()
+                    CATransaction.flush()
+                    samples.append(1000 * (CACurrentMediaTime() - start))
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                let count = Filters.shared.mainReadbacks - reads
+                let isolated = studio.currentPage.artwork == initial
+                guard let view = canvas.photoPreview, view.presented > 0 else { throw StudioError("Metal 未提交预览帧") }
+                print("metal frames", view.presented)
+                studio.sliding(false)
+                canvas.sync()
+                window.displayIfNeeded()
+                let renderer = Renderer(doc: studio.doc, sources: studio.sources)
+                let full = try renderer.image()
+                let url = studio.library.root.appendingPathComponent("adjusted.png")
+                try FrameDesign().imageData(renderer, format: .png, quality: 1).write(to: url)
+                let exported = try Raster.load(url)
+                let same = try full.encoded() == exported.encoded()
+                // At one physical pixel per source pixel compare the actual
+                // visible window with its corresponding crop of the PNG.
+                studio.select(.none, openTab: false)
+                let retina = window.backingScaleFactor
+                canvas.setZoom(1 / retina)
+                canvas.sync()
+                window.displayIfNeeded()
+                guard let layer = canvas.layer else { throw StudioError("调色画布未就绪") }
+                let viewport = try Raster.make(canvas.bounds.size.scaled(retina)) { c in
+                    c.scaleBy(x: retina, y: retina)
+                    layer.render(in: c)
+                }
+                let origin = canvas.origin * -retina
+                guard let rawCrop = exported.cropping(to: CGRect(origin: origin, size: viewport.size)) else {
+                    throw StudioError("调色导出裁剪失败")
+                }
+                let crop = try Raster.make(viewport.size) { $0.picture(rawCrop, in: CGRect(origin: .zero, size: viewport.size)) }
+                guard let lhs = viewport.dataProvider?.data, let rhs = crop.dataProvider?.data,
+                      let a = CFDataGetBytePtr(lhs), let b = CFDataGetBytePtr(rhs),
+                      crop.width == viewport.width, crop.height == viewport.height else { throw StudioError("调色窗口取样失败") }
+                var diff = 0
+                for y in 0..<viewport.height {
+                    for x in 0..<viewport.width {
+                        for c in 0..<3 {
+                            diff += abs(Int(a[y * viewport.bytesPerRow + 4 * x + c]) - Int(b[y * crop.bytesPerRow + 4 * x + c]))
+                        }
+                    }
+                }
+                let mae = Double(diff) / Double(3 * viewport.width * viewport.height)
+                print("viewport RGB MAE", mae)
+                guard mae <= 1 else { throw StudioError("调色导出像素不一致") }
+                studio.select(.base, openTab: false)
+                canvas.fit()
+                let sorted = samples.sorted(), median = (sorted[29] + sorted[30]) / 2
+                print(String(format: "color,%@,%.4f,%.4f,%d,%d,%d", name, median, sorted[56], count, isolated ? 1 : 0, same ? 1 : 0))
+                fflush(stdout)
+                guard same, studio.doc != initial else { throw StudioError("调色导出不一致") }
+                guard median <= 2, count == 0, isolated, canvas.photoPreview == nil else {
+                    throw StudioError("调色手势未达标")
+                }
+                studio.undo()
+                guard studio.doc == initial else { throw StudioError("调色撤销失败") }
+            }
+            studio.sliding(true)
+            studio.adjust(Adjustments(exposure: 8))
+            guard canvas.photoPreview != nil else { throw StudioError("未建立预览层") }
+            studio.library.assets.decoded.handlePressure(true)
+            guard canvas.photoPreview == nil else { throw StudioError("内存压力未释放调色层") }
+            studio.endGroup(cancel: true)
+            studio.library.assets.decoded.handlePressure(false)
+            guard studio.doc == initial else { throw StudioError("取消调色未恢复") }
         }
 
         private static func layerBenchmark(_ canvas: StudioCanvas, _ window: NSWindow) async throws {

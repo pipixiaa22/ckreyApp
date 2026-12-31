@@ -2,9 +2,11 @@ import SwiftUI
 
 struct LevelsControl: View {
     @ObservedObject var studio: Studio
+    @ObservedObject var changes: AdjustmentReadout
     let image: CGImage?
     let ref: AssetRef
-    let recipe: Adjustments
+    let committed: Adjustments
+    private var recipe: Adjustments { changes.displayed ?? committed }
     @State private var source: PhotoHistogram?
     @State private var preview: PhotoHistogram?
     @State private var tracking: Tracking?
@@ -115,10 +117,11 @@ struct LevelsControl: View {
         }
         .task(id: HistogramKey(image: image.map(ObjectIdentifier.init), recipe: recipe)) {
             guard let image, recipe != Adjustments() else { preview = nil; return }
-            try? await Task.sleep(for: .milliseconds(65))
+            try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
+            let value = recipe
             let data = await Task.detached(priority: .utility) {
-                PhotoHistogram(Filters.shared.image(image, key: ref.asset, recipe: recipe, maxEdge: 320))
+                PhotoHistogram(Filters.shared.image(image, key: nil, recipe: value, maxEdge: 320))
             }.value
             if !Task.isCancelled { preview = data }
         }

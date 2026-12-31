@@ -33,6 +33,38 @@ extension Artwork {
     }
 }
 
+/// Require full input equality before reusing protected pixels. A mask
+/// identifier alone survives edits and is never a sufficient cache key.
+final class RenderCache: @unchecked Sendable {
+    static let shared = RenderCache()
+    struct Inputs: Equatable {
+        let base: Element?
+        let dual: Dual?
+        let page: Page?
+        let media: [Element]
+        let versions: [AssetRef: String]
+        let rect: CGRect
+        let mask: Element
+        let scale: CGFloat
+        let edge: Int
+        let sample: CGRect
+        let meme: [String]?
+    }
+    final class Redaction {
+        let inputs: Inputs
+        let image: CGImage
+        init(_ inputs: Inputs, _ image: CGImage) { self.inputs = inputs; self.image = image }
+    }
+    let masks = NSCache<NSString, Redaction>()
+    let lines = NSCache<NSString, CGPath>()
+    private init() {
+        masks.totalCostLimit = 32 * 1024 * 1024
+        masks.countLimit = 24
+        lines.countLimit = 64
+    }
+    func clear() { masks.removeAllObjects(); lines.removeAllObjects() }
+}
+
 // No NSView access here. Canvas, history thumbnails, stills and movie frames
 // all traverse exactly the same display list in document coordinates.
 struct Renderer {
@@ -170,7 +202,7 @@ struct Renderer {
         if recipe == Adjustments() { return image }
         let limit = interactive ? min(1280, max(768, previewEdge)) : previewEdge
         return Filters.shared.image(
-            image, key: ref.flatMap { sources.values[$0]?.version ?? $0.asset }, recipe: recipe, maxEdge: limit)
+            image, key: interactive ? nil : ref.flatMap { sources.values[$0]?.version ?? $0.asset }, recipe: recipe, maxEdge: limit)
     }
     private func drawMedia(_ e: Element, _ target: Selection, _ c: CGContext) {
         let m = e.media
@@ -214,6 +246,34 @@ struct Renderer {
         let unit = box.size.short * CGFloat(mask.intensity) / 100
         let sample = box.padded(max(2, unit * 0.42)).intersection(doc.rect)
         let k = min(1, max(0.05, scale))
+        let blocks = mask.mode == "pixelate"
+        let cache = RenderCache.shared.masks, key = e.id.uuidString as NSString
+        let inputs: RenderCache.Inputs?
+        if !interactive, compare == .none, filmInk.isEmpty, frames.isEmpty, doc.videos.isEmpty,
+           sources.values.values.allSatisfy({ $0.version != nil }) {
+            inputs = RenderCache.Inputs(base: doc.base, dual: doc.dual, page: doc.page,
+                media: doc.layers.prefix(index).filter { $0.kind == .media && $0.pose.visible },
+                versions: sources.values.compactMapValues(\.version), rect: doc.rect, mask: e, scale: scale,
+                edge: previewEdge, sample: sample, meme: doc.meme)
+        } else { inputs = nil }
+        let result: CGImage
+        if let inputs, let hit = cache.object(forKey: key), hit.inputs == inputs {
+            result = hit.image
+        } else if let image = sampledMask(sample, index, k, unit, blocks) {
+            result = image
+            if let inputs, image.height * image.bytesPerRow <= cache.totalCostLimit {
+                cache.setObject(.init(inputs, image), forKey: key, cost: image.height * image.bytesPerRow)
+            }
+        } else {
+            c.fill(box, color: "#ff000000".ink)
+            return
+        }
+        var t = e.pose.transform
+        c.clip(CGPath(rect: e.localRect, transform: &t))
+        if blocks { c.interpolationQuality = .none }
+        c.picture(result, in: sample)
+    }
+    private func sampledMask(_ sample: CGRect, _ index: Int, _ k: CGFloat, _ unit: CGFloat, _ blocks: Bool) -> CGImage? {
         // Re-render the source inside the mask. Never recursively sample another mask.
         guard
             let image = try? Raster.make(
@@ -227,17 +287,11 @@ struct Renderer {
                     }
                 })
         else {
-            c.fill(box, color: "#ff000000".ink)
-            return
+            return nil
         }
-        let blocks = mask.mode == "pixelate"
-        let result = Filters.shared.image(
+        return Filters.shared.image(
             image, key: nil, recipe: .init(), pixel: blocks ? max(2, k * unit * 0.21) : 0,
             blur: blocks ? 0 : max(1, k * unit * 0.13))
-        var t = e.pose.transform
-        c.clip(CGPath(rect: e.localRect, transform: &t))
-        if blocks { c.interpolationQuality = .none }
-        c.picture(result, in: sample)
     }
     private func drawBalloon(_ b: Balloon, hide: Int?, _ c: CGContext) {
         let shadow = b.shadow
@@ -350,6 +404,11 @@ struct Renderer {
     }
     private func drawLines(_ s: SpeedLines, _ c: CGContext) {
         c.clip(to: s.frame)
+        let key = "\(s.frame)|\(s.focus)|\(s.kind)|\(s.density)|\(s.thickness)|\(s.inner)|\(s.seed)" as NSString
+        if let hit = RenderCache.shared.lines.object(forKey: key) {
+            c.paint(hit, fill: s.color.ink)
+            return
+        }
         let path = CGMutablePath()
         let f = s.focus
         let box = s.frame
@@ -388,6 +447,7 @@ struct Renderer {
             path.addQuadCurve(to: end - half, control: mid - half * 0.36)
             path.closeSubpath()
         }
+        RenderCache.shared.lines.setObject(path, forKey: key)
         c.paint(path, fill: s.color.ink)
     }
 }

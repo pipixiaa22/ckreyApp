@@ -98,6 +98,7 @@ enum Destination: Equatable {
     var pageCount: Int { publication.pages.count }
     // During a continuous edit keep the live geometry readable by the
     // canvas without invalidating every SwiftUI observer of the publication.
+    let adjustedPreview = AdjustmentReadout()
     private var interactionDraft: Artwork?
     var previewingInteraction: Bool { interactionDraft != nil }
     var doc: Artwork {
@@ -481,6 +482,7 @@ enum Destination: Equatable {
         panelWheel = nil
         guard let old = group else { return }
         group = nil
+        adjustedPreview.recipe = nil
         if let draft = interactionDraft {
             interactionDraft = nil
             if !cancel, draft != currentPage.artwork { doc = draft }
@@ -731,6 +733,7 @@ enum Destination: Equatable {
         panelWheel?.cancel()
         panelWheel = nil
         interactionDraft = nil
+        adjustedPreview.recipe = nil
         group = nil
         mergeKey = nil
         history = HistoryCoordinator()

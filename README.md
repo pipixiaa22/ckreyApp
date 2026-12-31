@@ -258,6 +258,8 @@ python3 Tests/startup.py
 
 图层交互基准运行 `Scripts/bubble-benchmark.sh --layers`。分别测试四层编组、夹层多选、曲线控制点和尾尖各 60 步，并验证松手后的画面、撤销重做、取消及分格滚轮合并。
 
+调色交互用 `Scripts/bubble-benchmark.sh --color` 测量曝光、色温与色阶，检查主线程读回、松手后可见区域与 PNG 的 RGB 误差、撤销和内存压力。
+
 性能对照另运行 `Scripts/book-benchmark.sh`。可用 `MANGA_BENCH_PHOTOS` 指定至少 31 张不同照片所在目录。首次运行在 `.build/book-benchmark/input` 生成固定样本，后续运行复用。换照片时设置不同的 `MANGA_BENCH_SET`，每组单独保存。指定 `MANGA_BENCH_SCENARIOS=mixed31 MANGA_BENCH_RUNS=1 MANGA_BENCH_CLOSE_LOOPS=4` 可测同一进程多次打开和关闭后的常驻内存。
 
 启动测量需要 Release 构建。测试数据与预览位于 `.build`。

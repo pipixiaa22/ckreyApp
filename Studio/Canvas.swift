@@ -164,6 +164,7 @@ private final class CanvasGuides: NSView {
 @MainActor final class StudioCanvas: NSView {
     unowned let studio: Studio
     private let guides = CanvasGuides()
+    private(set) var photoPreview: PhotoPreview?
     private var panelPreview: PanelPreview?
     private var layerPreview: InteractiveLayerPreview?
     private var viewport: ViewportPreview?
@@ -434,7 +435,16 @@ private final class CanvasGuides: NSView {
         needsDisplay = true
     }
 
+    func discardPhoto(_ view: PhotoPreview) {
+        guard photoPreview === view else { return }
+        view.close()
+        photoPreview = nil
+        cachedBackground = nil
+        needsDisplay = true
+    }
+
     private func finishLayerPreview() {
+        if let photoPreview { discardPhoto(photoPreview) }
         if let panelPreview {
             panelPreview.removeFromSuperview()
             self.panelPreview = nil
@@ -501,6 +511,19 @@ private final class CanvasGuides: NSView {
     }
 
     func sync() {
+        if let recipe = studio.adjustedPreview.recipe, !studio.loadingPage, studio.compare == .none {
+            if let photoPreview, photoPreview.target != studio.selection { discardPhoto(photoPreview) }
+            if photoPreview == nil, let view = PhotoPreview(canvas: self, target: studio.selection) {
+                addSubview(view, positioned: .below, relativeTo: guides)
+                photoPreview = view
+            }
+            if let photoPreview {
+                photoPreview.update(recipe)
+                return
+            }
+        } else if let photoPreview {
+            discardPhoto(photoPreview)
+        }
         let d = studio.doc
         let baseChanged =
             cachedDocument.base != d.base || cachedDocument.dual != d.dual || cachedDocument.meme != d.meme
@@ -559,7 +582,7 @@ private final class CanvasGuides: NSView {
         #endif
         drewInteractiveFrame = studio.inGesture
         c.clip(to: bounds)
-        var doc = studio.doc
+        var doc = photoPreview == nil ? studio.doc : studio.currentPage.artwork
         if let editor = textView, editor.hasMarkedText(), let preview = editor.inlineElement { doc.replace(preview) }
         c.fill(bounds.intersection(dirtyRect), color: workspaceColor)
         let page = artwork
