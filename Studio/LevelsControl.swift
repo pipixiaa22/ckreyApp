@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct LevelsControl: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject var changes: AdjustmentReadout
     let image: CGImage?
     let ref: AssetRef

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct PageStrip: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var fileHover = false
     @Environment(\.studioReduceMotion) private var reduced
     private struct Position: Equatable {

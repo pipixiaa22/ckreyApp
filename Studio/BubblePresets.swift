@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BubblePresets: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         SectionBox("常用样式") {
             let shelf = studio.bubbleShelf

@@ -862,3 +862,78 @@ Debug、Release、`Scripts/test.sh -O`、12 组 UI 和用本机已有 OpenCV 环
 峰值用进程 `ru_maxrss`，在读回校验前采集。WebP 降低 80.8%，PNG 降低 73.4%，PNG 输出增加约 55 ms。WebP 文件逐字节相同，FFmpeg 解码两版 RGBA SHA-256 一致，WebP 为 `50d861208b40c081518bef86d08131be009f63ec3d0e10ffe21d13773fae9eb6`，PNG 为 `d0c1e8fd80b185f1d56193008414c45c30401fc7fc3954c3eb4a53bcd6f1fcb5`。样本为 4 或 10 张 2000 × 4000 图文页面。书本测试使用默认路线，保存未修改的已入库工程，不能推算改动封面或大量新素材的保存耗时。
 
 复测 `MANGA_BENCH_SCENARIOS=mixed31 Scripts/book-benchmark.sh`。执行 `Scripts/test.sh -O` 后，以 `.build/checks "$(mktemp -d "$PWD/.build/strip.XXXXXXXX")" --strip-benchmark` 测 PNG，末尾加 `--webp` 测 WebP。Debug、Release、优化单测、12 组 UI 通过。覆盖批量和平台取消、选页顺序、失联素材、直接编码像素、遮挡、封面识别与原图复用。首帧 15 次中位数 / P95 290.18 / 570.94 → 266.10 / 556.56 ms。未覆盖跨机器网络盘或全部透明色彩配置。
+
+## A02 · 分区观察、播放头与并发隔离
+
+2027-01-01（本机时间）。Apple M5 / 16 GB / macOS 27.2，Swift 6.4.4。以 `c6c3100` 为改前版本，使用同一份探针。改前已隔离缩放百分比，波形和镜头栏也有 SwiftUI 值比较。实际浪费主要来自状态提示使整个编辑器失效，以及播放头带动时间线的轨道构建。保留 AppKit 直接合成缩放、平移和交互草稿。由 `Studio` 聚合 `LibraryState`、`EditorState`、`ViewportState` 和独立的视频会话，SwiftUI 只跟踪实际读取的属性。缩放、提示与临时草稿不产生文档修订，拖动中途读取草稿的视图会在取消时切回原稿。目录快照在 `LibraryHost` 内建立。单独的 `PlayheadOverlay` 用可见片段的真实边界定位，避免依赖 LazyHStack 对远处镜头的宽度估算。切换镜头仍会正常更新选中态。
+
+Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = complete`。补齐 Nullable 的条件 Sendable，限制后台作业返回类型，隔离预取画面与并发访问，严格和宽容两种解码请求不再互改容差。视频写入保留在原生产任务，音频子任务独立拥有混音器或音频合成 actor，通过各自队列提交。保留既有三帧上限，音频异常主动唤醒等待中的视频通道。
+
+以下 Swift 文件位于 `Studio/`，列表省略文件后缀。
+- 状态、视图和探针 — Studio、App、LibraryView、EditorView、Canvas、Inspector、StudioToolbar、TimelineView、DialoguePanel、PageStrip、Settings、UpdateSettings、BubbleInspector、BubblePresets、BubbleSettings、BubbleShapePicker、Crop、LayerTools、LetteringControls、LevelsControl、PageInspector、Motion、FontRepairView、Export、DebugFilm、DebugInput。
+- 视频与渲染 — FilmWorkspace、FilmPlayback、FilmView、FilmTimeline、FilmInspector、FilmSheets、FilmExportSheet、FilmSpeech、FilmSpeechControls、FilmSpeechEditor、FilmSpeechHistory、FilmSpeechLineView、FilmSpeechSettings、FilmSpeechStudio、FilmSyncView、FilmVoicesView、FilmRenderer、FilmExport、MovieDecoder、MovieExport、Document、Lettering、TextLayout、Paths、Outlines、PhotoAdjustments。
+- `Tests/EditorChecks.swift` 与 `Studio.xcconfig`。没有增删 Swift 文件，不需要改工程文件或脚本的源文件列表。未提交工作区原有图标配置。
+
+`MANGA_OBSERVE=1 Scripts/ui-test.sh --film`，Debug，3 个独立窗口进程，使用 `Self._printChanges()` 和计数断言。先核对探针确实挂载，再作 60 次连续缩放并更改 status。视频选择 8、2、5 页，加入本地测试录音与循环配乐，显示时间线，等波形就绪且实际播放一秒后连续计时 10 秒，保持同一镜头。以下数字为每轮次数的中位数 / P95，3 轮按最近秩取最大值。
+
+| 计数 | 改前 | 改后 |
+| --- | ---: | ---: |
+| 缩放与提示，Inspector | 60 / 60 | 0 / 0 |
+| 同期 LibraryView、LibraryCatalog，各自 | 120 / 120 | 0 / 0 |
+| 播放中 FilmTimeline | 600 / 601 | 0 / 0 |
+| 播放中轨道构建 | 1800 / 1803 | 0 / 0 |
+| FilmWave、镜头栏、镜头卡片，各自 | 0 / 0 | 0 / 0 |
+| 时间与播放控制条 | 600 / 601 | 300 / 300 |
+| 独立播放头 | 原先在轨道内 | 300 / 300 |
+
+三次最终复测的音频时钟推进 480256、479744、480256 个采样，符合 30 fps 显示时钟的采样粒度。预热时能看到波形和卡片计数，计时开始后单独清零。测试覆盖固定内容播放时的无效重算，跨镜头自动换页的必要选中态更新不计入此指标。
+
+回归中发现单气泡移动的首步被吸附在原位，打开撤销分组却额外刷新了画布。首轮及随后 4 对交替试验，16 气泡的移动操作底图重绘均由 1 次变成 2 次。逐步插桩显示前两步横移 0 和 22.67，累计重绘 1、2。撤销菜单改为观察操作名，画布读的瞬时快照脱离观察，前两步为 0、1。增加 `Studio/DebugBubbleBenchmark.swift` 断言和撤销菜单、取消测试。以下画布表用修正后的新一组数据。
+
+| 影片基准（中位数 / P95） | 改前 | 改后 |
+| --- | ---: | ---: |
+| 每轮 100 次随机定位的 P50（ms） | 0.799 / 0.911 | 0.777 / 0.911 |
+| 同组定位 P95（ms） | 5.990 / 6.123 | 5.979 / 6.021 |
+| 1080p H.264 60 秒（s） | 3.164 / 3.177 | 3.163 / 3.173 |
+| 4K H.264 60 秒（s） | 10.582 / 10.602 | 10.635 / 10.782 |
+| 1080p 峰值增量（MiB） | 127.000 / 129.297 | 129.688 / 129.922 |
+| 4K 峰值增量（MiB） | 290.438 / 294.469 | 278.798 / 290.891 |
+
+影片使用同一组 12 页、48 句、60 秒素材，工程摘要 `9b1d9e9a912c64f20cc272b88e493c9d8b3732e9ad5f169565f127622e536a79`，两版独立编译 `FILM_PREPARE=1 Scripts/film-benchmark.sh`。各运行 `FILM_PREVIEW=1 Scripts/film-benchmark.sh --built` 3 轮，顺序播放改前 0/5400、改后 1/5400 超时。按旧、新、新、旧顺序另测 4 轮，系统热状态均为 0，各版 0/3600 超时，改后随机定位 P95 分别 5.992、5.941 ms。首次未命中的随机定位仍可能等待约 100 ms。各 5 轮 `FILM_METAL=1 Scripts/film-benchmark.sh --built` 及加 `FILM_EDGE=3840`。4K 中位数增加 53 ms，仍满足原吞吐预算。3 轮 `FILM_CANCEL=1 Scripts/film-benchmark.sh --built` 最慢 2.23 ms，均未留下成片。影片基准不实例化 Studio，数据在最后的编辑器撤销分组修正前取得。
+
+画布使用同一套 Release 优化、DEBUG 探针构建。两版先分别运行 `Scripts/bubble-benchmark.sh`，再用 `--built`、`--built --viewport`、`--built --layers`、`--built --color`。第一批部分数据与编译重叠，以下使用停止其他工作后各 4 次交替独立进程（旧新、新旧、旧新、新旧）的单步中位数，再取轮间中位数 / P95。
+
+| 单步（ms） | 改前 | 改后 |
+| --- | ---: | ---: |
+| 16气泡移动 | 0.3495 / 0.3590 | 0.3155 / 0.3340 |
+| 改尺寸 | 1.5135 / 1.6180 | 1.5870 / 1.6300 |
+| 旋转 | 0.2475 / 0.2600 | 0.2480 / 0.2530 |
+| 双指缩放 | 0.1356 / 0.1480 | 0.0985 / 0.1053 |
+| 双指平移 | 0.1462 / 0.1513 | 0.0955 / 0.1157 |
+| 滚轮 | 0.1191 / 0.1537 | 0.1058 / 0.1200 |
+| 空格平移 | 0.1338 / 0.1564 | 0.0895 / 0.0964 |
+| 移动工具 | 0.2974 / 0.3144 | 0.1655 / 0.2234 |
+| 编组 | 0.0324 / 0.0338 | 0.0258 / 0.0260 |
+| 夹层 | 0.0295 / 0.0296 | 0.0239 / 0.0242 |
+| 曲线控制点 | 1.4971 / 1.5375 | 1.5221 / 1.5427 |
+| 尾尖 | 1.5068 / 1.5280 | 1.5829 / 1.5853 |
+| 曝光 | 0.0849 / 0.0908 | 0.0615 / 0.0864 |
+| 色温 | 0.0626 / 0.0739 | 0.0462 / 0.0517 |
+| 色阶 | 0.0555 / 0.0579 | 0.0396 / 0.0464 |
+
+16 气泡移动底图重绘 4 轮均为 1。编组、夹层和尾巴 16 组的重绘、松手与撤销检查均通过。改尺寸与尾尖中位数分别增加约 0.074、0.076 ms，尾巴仍在 2.5 ms 目标以内。视口 20 组手势中底图重绘与背景重建均为 0，结束误差为 0。调色主线程回读 0，最大 RGB MAE 0.00005234。
+
+| 项目与启动（中位数 / P95） | 改前 | 改后 |
+| --- | ---: | ---: |
+| 冷启动（ms） | 266.10 / 556.56 | 263.68 / 557.95 |
+| 31 页混合 首屏（ms） | 348.441 / 358.001 | 335.732 / 345.982 |
+| 31 页混合 翻页 P95（ms） | 53.871 / 56.573 | 30.267 / 31.923 |
+| 31 页混合 保存（ms） | 3.527 / 3.618 | 3.481 / 3.485 |
+| 31 页混合 批量 PNG（s） | 1.927 / 1.937 | 1.942 / 1.944 |
+| 31 页混合 至导出完成峰值（MiB） | 790.516 / 792.484 | 791.703 / 795.750 |
+
+复测 `MANGA_BENCH_SCENARIOS=mixed31 Scripts/book-benchmark.sh`（3 轮）及 `python3 Tests/startup.py`（3 次，每次 5 个进程，15 个样本合并）。冷启动两版最大值均为第一轮的第一个进程。
+
+最后一次改动后运行 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O`，均无编译警告。独立库 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和追加 `--reduced`，共 12 组通过。再以 `.build/checks "$(mktemp -d "$PWD/.build/pixel.XXXXXXXX")" --film-frame-cache` 连跑 20 轮，每轮 46 组，含第 93 帧 4 组，920 组差异像素均为 0。用本机旧版虚拟环境运行 `python Tests/verify_video.py <单测输出目录>`，160 帧顺序通过。
+
+未覆盖 Intel、macOS 15 真机、外接显示器与蓝牙音频，锁屏状态悬停使用隔离模拟。未做真实付费语音、发布上传、手工 IME 检查或长时高内存压力下的逐帧分析。本项未改存储协议。

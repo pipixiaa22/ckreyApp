@@ -3,6 +3,22 @@
     import AppKit
     import SwiftUI
 
+    // Enabled only in an isolated Debug tour. Count actual SwiftUI evaluations,
+    // including the lazy scene builder and the menu-independent catalog snapshot.
+    @MainActor enum BodyProbe {
+        static let enabled = ProcessInfo.processInfo.environment["MANGA_OBSERVE"] == "1"
+        static var counts = [String: Int]()
+        static func hit(_ name: String) -> Bool {
+            guard enabled else { return false }
+            counts[name, default: 0] += 1
+            return true
+        }
+        static func report(_ phase: String) {
+            let keys = ["inspector", "catalog", "library", "wave", "timeline", "track", "rail", "card", "transport", "head"]
+            print("OBS", phase, keys.map { "\($0)=\(counts[$0] ?? 0)" }.joined(separator: " "))
+        }
+    }
+
     extension DebugTour {
         static func checkFilm(_ window: NSWindow, _ studio: Studio, capture: @MainActor (String) async throws -> Void)
             async throws
@@ -32,6 +48,22 @@
             }
             studio.openFile(root.appendingPathComponent("fixtures/workflow.sbe"))
             try await wait { studio.editing && !studio.loadingPage && studio.busy == nil && studio.canvas != nil }
+            if BodyProbe.enabled, let canvas = studio.canvas {
+                try await Task.sleep(for: .milliseconds(700))
+                BodyProbe.report("mounted")
+                try require(["library", "catalog", "inspector"].allSatisfy { BodyProbe.counts[$0] != nil }, "缺少编辑器探针")
+                BodyProbe.counts.removeAll()
+                let scale = canvas.scale
+                for i in 1...60 {
+                    studio.status = "提示 \(i)"
+                    canvas.setZoom(scale * (1 + 0.01 * CGFloat(i)), continuous: true)
+                    try await Task.sleep(for: .milliseconds(17))
+                }
+                canvas.setZoom(scale)
+                try await Task.sleep(for: .milliseconds(250))
+                BodyProbe.report("zoom")
+                try require(["library", "catalog", "inspector"].allSatisfy { BodyProbe.counts[$0] == nil }, "缩放或提示引发无关重算")
+            }
             let original = studio.publication
             let pages = try ExportPlan.parse("8,2,5", in: original)
             studio.startFilm(ids: pages)
@@ -39,6 +71,37 @@
             try await wait { work.player.image != nil }
             try require(studio.publication == original && !studio.dirty, "打开预览意外更改漫画")
             try require(work.plan?.shots.map(\.number) == [8, 2, 5], "选页顺序")
+            if BodyProbe.enabled {
+                let url = root.appendingPathComponent("试音.wav")
+                try blankRecording(url)
+                let source = try FilmAudio.ingest(url, into: work.store)
+                work.selectScene(work.draft.scenes[2].id)
+                let id = work.sceneID
+                let first = work.scene.cues[0].id
+                work.edit("播放探测") { draft in
+                    draft.edit(first) { FilmRecording.bind(source, to: &$0) }
+                    draft.scenes[2].tail = 13 * FilmClock.rate
+                    draft.music = FilmMusic(clip: FilmClip(source), loop: true)
+                }
+                work.showTimeline = true
+                try await wait { work.player.image != nil && work.plan != nil && work.waveforms[source.ref] != nil }
+                work.playPage()
+                try await wait { work.player.head >= (work.shot?.start ?? 0) + FilmClock.rate }
+                BodyProbe.report("warm")
+                let fixed = ["wave", "timeline", "track", "rail", "card"]
+                try require(fixed.allSatisfy { BodyProbe.counts[$0] != nil }, "未实际加载波形或镜头卡片")
+                BodyProbe.counts.removeAll()
+                let start = work.player.head
+                try await Task.sleep(for: .seconds(10))
+                BodyProbe.report("playing")
+                let elapsed = work.player.head - start
+                print("OBS samples", elapsed)
+                try require(work.player.playing && work.sceneID == id && elapsed > 470000, "未连续播放 10 秒")
+                try require(fixed.allSatisfy { BodyProbe.counts[$0] == nil }, "播放头引发静态轨道重算")
+                try require((BodyProbe.counts["head"] ?? 0) > 200, "播放头未刷新")
+                work.player.pause()
+                return
+            }
             try await capture("film-stage")
             try await pointer(window, from: CGPoint(x: 365, y: 82))
             try require(work.sceneID == work.draft.scenes[2].id, "点击镜头卡片")

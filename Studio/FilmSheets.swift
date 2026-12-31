@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct FilmPagePicker: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     let studio: Studio
     @State private var text = ""
     @State private var ordering = false
@@ -49,7 +49,7 @@ struct FilmPagePicker: View {
 }
 
 struct FilmSceneSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @State private var still = 0.0
     @State private var stillMax = 30.0
     var body: some View {
@@ -161,7 +161,7 @@ struct FilmSceneSheet: View {
 }
 
 struct FilmSheetPreview: View {
-    @ObservedObject var player: FilmPlayback
+    let player: FilmPlayback
     var body: some View {
         ZStack {
             Color.black.opacity(0.9)
@@ -175,7 +175,7 @@ struct FilmSheetPreview: View {
 }
 
 struct FilmMusicSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     func set(_ label: String, _ change: (inout FilmMusic) -> Void) {
         work.edit(label) { if $0.music != nil { change(&$0.music!) } }
     }
@@ -249,7 +249,7 @@ struct FilmMusicSheet: View {
 }
 
 struct FilmOverview: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @State private var filter = 0
     @State private var query = ""
     private func matches(_ line: FilmCue) -> Bool {

@@ -29,7 +29,7 @@ struct SpeechLineView: View {
     let line: SpeechLine
     let page: SpeechPage
     let script: SpeechScript
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
     let showSettings: () -> Void
     let showHistory: () -> Void
@@ -193,7 +193,7 @@ struct SpeechLineView: View {
 }
 
 struct SpeechAudition: View {
-    @ObservedObject var player: FilmPlayback
+    let player: FilmPlayback
     let store: AssetStore
     let take: FilmTake
     var body: some View {

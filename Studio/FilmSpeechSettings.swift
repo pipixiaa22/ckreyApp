@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SpeechSettings: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
     @Bindable var script: SpeechScript
     @State private var picker = false

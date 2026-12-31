@@ -24,7 +24,7 @@ import SwiftUI
 
 struct MangaStudioApp: App {
     @NSApplicationDelegateAdaptor(StudioDelegate.self) var delegate
-    @StateObject private var studio: Studio
+    @State private var studio: Studio
 
     static let isMeasuring = CommandLine.arguments.contains("--measure-startup")
     static let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("manga-startup-\(UUID())")
@@ -54,7 +54,7 @@ struct MangaStudioApp: App {
                     preferences = DebugTour.shapePreferences
                 }
             #endif
-            _studio = StateObject(wrappedValue: Studio(library: library, preferences: preferences))
+            _studio = State(initialValue: Studio(library: library, preferences: preferences))
         } catch {
             let alert = NSAlert(error: error)
             alert.informativeText = "无法打开本地项目库，请检查存储空间和读写权限。\(error.localizedDescription)"
@@ -145,7 +145,7 @@ struct WindowHandle: NSViewRepresentable {
 }
 
 struct StudioRoot: View {
-    @ObservedObject var studio: Studio
+    @Bindable var studio: Studio
     let delegate: StudioDelegate
     @AppStorage("studio-appearance") private var appearance = "system"
     @Environment(\.studioReduceMotion) private var reduced
@@ -155,7 +155,7 @@ struct StudioRoot: View {
             ZStack {
                 // Keep the browser's scroll position, split width and decoded
                 // thumbnails alive. Its inputs do not change during canvas edits.
-                LibraryView(studio: studio, catalog: LibraryCatalog(studio))
+                LibraryHost(studio: studio)
                     .id(studio.library.root)
                     .opacity(studio.editing ? 0 : 1)
                     .allowsHitTesting(!studio.editing)
@@ -283,7 +283,7 @@ struct StudioRoot: View {
 }
 
 struct StudioCommands: Commands {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     private var unavailable: Bool { studio.busy != nil || studio.sheet != nil }
     private func command(_ action: ShortcutAction, title: String? = nil) -> some View {
         let binding = studio.shortcuts[action]
@@ -364,7 +364,7 @@ struct StudioCommands: Commands {
 }
 
 struct HelpSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let about: Bool
     private var shortcuts: [(String, String)] {
         ShortcutAction.allCases.compactMap { action in

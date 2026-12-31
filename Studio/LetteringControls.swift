@@ -8,7 +8,7 @@ private func pointSizes(_ range: ClosedRange<CGFloat>?) -> String {
 }
 
 struct TextContentControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let layer: Element
     var body: some View {
         let b = layer.bubble
@@ -58,7 +58,7 @@ struct TextContentControls: View {
 }
 
 private struct InlineControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let balloon: Balloon
     let range: NSRange
     let lobe: Int
@@ -128,7 +128,7 @@ private struct InlineControls: View {
 }
 
 struct FitControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let layer: Element
     private var b: Balloon { layer.bubble }
     private func option<T>(_ path: WritableKeyPath<LayoutOptions, T>, _ value: T) -> Binding<T> {
@@ -181,7 +181,7 @@ struct FitControls: View {
 }
 
 struct UpgradeLayoutSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let target: TextTarget
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

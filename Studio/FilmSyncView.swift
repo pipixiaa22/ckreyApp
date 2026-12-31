@@ -241,7 +241,7 @@ private struct MarkWave: View {
 }
 
 struct FilmSyncSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @StateObject private var local = MarkPlayer()
     @State private var clipIndex = 0
     @State private var chosenOffset = 0
@@ -465,7 +465,7 @@ struct FilmSyncSheet: View {
 }
 
 struct FilmSplitSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @StateObject private var local = MarkPlayer()
     @State private var cuts = [Int]()
     @State private var alignment: FilmAlignment?

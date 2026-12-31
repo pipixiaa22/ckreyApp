@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 
 struct SpeechHistory: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
-    @ObservedObject var player: FilmPlayback
+    let player: FilmPlayback
     let script: SpeechScript
     @State private var cloud = false
     @State private var search = ""

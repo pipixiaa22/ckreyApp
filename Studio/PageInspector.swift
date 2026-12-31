@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct PageInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         if let p = studio.doc.page {
             if p.manga { MangaControls(studio: studio, page: p) } else { CollageControls(studio: studio, page: p) }
@@ -35,7 +35,7 @@ struct PageInspector: View {
     }
 }
 struct PanelControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let panel: Panel, index: Int
     var body: some View {
         SectionBox(studio.doc.page?.split == true ? (index == 0 ? "上图" : "下图") : "第 \(index+1) 格") {
@@ -66,7 +66,7 @@ struct PanelControls: View {
 }
 
 struct MangaControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let page: Page
     var body: some View {
         SectionBox("漫画版式") {
@@ -180,7 +180,7 @@ struct MangaControls: View {
 }
 
 struct CollageControls: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let page: Page
     var body: some View {
         SectionBox("拼图布局") {
@@ -239,7 +239,7 @@ struct CollageControls: View {
 }
 struct LayoutGlyph: View, Equatable {
     var page: Page, kind: String
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.kind == rhs.kind && lhs.page.seed == rhs.page.seed && lhs.page.layout == rhs.page.layout
     }
     var body: some View {
@@ -257,7 +257,7 @@ struct LayoutGlyph: View, Equatable {
     }
 }
 struct PageAppearance: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let p: Page
     var body: some View {
         SectionBox("页面外观") {
@@ -306,7 +306,7 @@ struct PageAppearance: View {
     }
 }
 struct CollagePresets: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let p: Page
     @State private var presets = Preferences.presets
     @State private var selection: UUID?

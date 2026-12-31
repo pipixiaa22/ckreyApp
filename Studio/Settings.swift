@@ -15,7 +15,7 @@ enum SettingsPane: String, CaseIterable {
 }
 
 struct StudioSettings: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var pane: SettingsPane
     @State private var bindings: Shortcuts
     @State private var bubbles: BubbleShelf

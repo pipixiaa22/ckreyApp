@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct FilmSpeechStudio: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
     @State private var script: SpeechScript
     @State private var history = false

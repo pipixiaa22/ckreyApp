@@ -15,7 +15,9 @@ extension CGPath {
     }
 }
 
-final class BalloonPaths {
+/// Both NSCaches synchronize lookup/eviction and store only completed paths
+/// or immutable curve descriptions. No mutable path is shared while building it.
+final class BalloonPaths: @unchecked Sendable {
     static let shared = BalloonPaths()
     private let cache = NSCache<NSString, CGPath>()
     private final class Geometry {

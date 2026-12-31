@@ -63,6 +63,8 @@ let imageExtensions = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"
     func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
 }
 
+extension Nullable: Sendable where T: Sendable {}
+
 struct AssetRef: Codable, Hashable {
     static let audioExtensions = ["wav", "m4a", "mp3", "aiff", "aif", "caf", "flac", "aac"]
     var asset: String

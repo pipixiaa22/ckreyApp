@@ -6,6 +6,9 @@ struct FilmWave: View {
     var end = 1.0
     var tint: Color = .accentColor
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("wave") { Self._printChanges() } }()
+        #endif
         Canvas { context, size in
             guard !peaks.isEmpty, size.width > 0 else { return }
             let count = max(1, Int(min(4000, size.width / 2)))
@@ -23,14 +26,48 @@ struct FilmWave: View {
     }
 }
 
+// LazyHStack estimates widths outside the viewport. Use the actual visible
+// shot's anchor so jumping over clips of different lengths cannot shift the cursor.
+private struct TrackBounds: PreferenceKey {
+    static var defaultValue: [Int: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, last in last })
+    }
+}
+
+/// Keep the clock outside the lazy track builder. Only one cursor exists
+/// for the whole strip, regardless of the number of visible shots.
+private struct PlayheadOverlay: View {
+    let player: FilmPlayback
+    let zoom: CGFloat
+    let plan: FilmPlan
+    let bounds: [Int: Anchor<CGRect>]
+    var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("head") { Self._printChanges() } }()
+        #endif
+        let head = player.head
+        let start = plan.shots[plan.shotIndex(at: head)].start
+        if let anchor = bounds[start] {
+            GeometryReader { proxy in
+                Rectangle().fill(Color.red).frame(width: 1.5, height: 116)
+                    .offset(x: proxy[anchor].minX + CGFloat(head - start) * zoom / 48000)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
 struct FilmTimeline: View {
-    @ObservedObject var work: FilmWorkspace
-    @ObservedObject var player: FilmPlayback
+    let work: FilmWorkspace
+    let player: FilmPlayback
     @State private var zoom: CGFloat = 58
     @State private var dragHint: String?
     private func x(_ n: Int) -> CGFloat { CGFloat(n) * zoom / 48000 }
 
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("timeline") { Self._printChanges() } }()
+        #endif
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
@@ -57,10 +94,14 @@ struct FilmTimeline: View {
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 0) {
                                 ForEach(plan.shots, id: \.scene.id) { shot in
-                                    tracks(shot, plan: plan).frame(width: x(shot.duration), height: 116).id(
-                                        shot.scene.id)
+                                    tracks(shot, plan: plan).frame(width: x(shot.duration), height: 116)
+                                        .anchorPreference(key: TrackBounds.self, value: .bounds) { [shot.start: $0] }
+                                        .id(shot.scene.id)
                                 }
                             }.frame(height: 116)
+                                .overlayPreferenceValue(TrackBounds.self) { bounds in
+                                    PlayheadOverlay(player: player, zoom: zoom, plan: plan, bounds: bounds)
+                                }
                         }
                         .onChange(of: work.sceneID) { _, id in proxy.scrollTo(id, anchor: .center) }
                         .onAppear { proxy.scrollTo(work.sceneID, anchor: .center) }
@@ -76,6 +117,9 @@ struct FilmTimeline: View {
     }
 
     private func tracks(_ shot: FilmPlan.Shot, plan: FilmPlan) -> some View {
+        #if DEBUG
+            _ = BodyProbe.hit("track")
+        #endif
         let width = x(shot.duration)
         return ZStack(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 0) {
@@ -133,10 +177,6 @@ struct FilmTimeline: View {
                     }
                 }.frame(width: width, height: 34)
                 music(shot, plan: plan).frame(width: width, height: 30)
-            }
-            if player.head >= shot.start && player.head < shot.next {
-                Rectangle().fill(Color.red).frame(width: 1.5, height: 116)
-                    .offset(x: x(player.head - shot.start)).allowsHitTesting(false)
             }
         }.clipped()
     }

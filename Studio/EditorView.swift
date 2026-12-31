@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct EditorView: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @AppStorage("compact-tools") var compact = true
     var body: some View {
         let hasVideo = !studio.doc.videos.isEmpty
@@ -83,7 +83,7 @@ struct EditorView: View {
 }
 
 struct EmptyEditor: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var hover = false
     var body: some View {
         VStack(spacing: 18) {
@@ -123,7 +123,7 @@ struct EmptyEditor: View {
 }
 
 struct ToolRail: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @Binding var compact: Bool
     @Namespace private var pointer
     @Namespace private var annotation
@@ -269,7 +269,7 @@ struct ToolButton: View {
 }
 
 struct ContextBar: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         HStack(spacing: 10) {
             if studio.selectedIDs.count > 1 {
@@ -391,7 +391,7 @@ private struct ZoomPercentage: View {
 }
 
 struct ZoomBar: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         HStack(spacing: 12) {
             if !studio.doc.isEmpty {

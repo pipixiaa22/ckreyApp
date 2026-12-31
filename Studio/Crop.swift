@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct CropSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var preview: CGImage?
     @State private var turns = 0
     @State private var choice = 0

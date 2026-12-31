@@ -126,7 +126,7 @@ struct FrameGeometry {
 }
 
 struct ExportSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject private var fonts = FontCatalog.shared
     @State private var design: FrameDesign
     @State private var format: OutputFormat
@@ -561,7 +561,7 @@ struct ExportSheet: View {
             if plan.scope == .specified {
                 HStack {
                     Text("页码").frame(width: 44, alignment: .leading)
-                    TextField("2,5-7,10", text: Binding(get: { rangeText }, set: parseRange))
+                    TextField("2,5-7,10", text: Binding(get: { rangeText }, set: { parseRange($0) }))
                         .textFieldStyle(.roundedBorder).accessibilityLabel("指定页码")
                     Text("已选 \(plan.count) 页").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }

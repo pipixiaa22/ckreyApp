@@ -149,7 +149,7 @@ func speechError(_ error: Error) -> String {
 }
 
 struct SpeechAccountMenu: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
     @State private var request: Task<Void, Never>?
     @State private var error = ""
@@ -214,7 +214,7 @@ struct SpeechAccountMenu: View {
 
 struct SpeechVoicePicker: View {
     @ObservedObject var account: SpeechAccount
-    @ObservedObject var player: FilmPlayback
+    let player: FilmPlayback
     let selected: String?
     let choose: (SpeechVoice) -> Void
     @Environment(\.dismiss) private var dismiss

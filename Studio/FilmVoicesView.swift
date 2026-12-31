@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct FilmRolesSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var account: SpeechAccount
     init(work: FilmWorkspace) {
         self.work = work
@@ -249,7 +249,7 @@ struct FilmRolesSheet: View {
 }
 
 struct FilmAssignSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @State private var mapping = [UUID?]()
     @State private var audition: FilmTake?
     var body: some View {

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -58,9 +59,76 @@ enum Destination: Equatable {
     @Published var scale: CGFloat = 1
 }
 
-@MainActor final class Studio: ObservableObject {
-    @Published private(set) var library: Library
-    @Published private(set) var shortcuts: Shortcuts
+@MainActor @Observable final class LibraryState {
+    var library: Library
+    var projects = [Project]()
+    var legacyCount = 0
+    var folders = [Folder]()
+    var filter: ProjectFilter = .all
+    var search = ""
+    var order: ProjectOrder = .latest
+    init(_ library: Library) { self.library = library }
+}
+
+@MainActor @Observable final class EditorState {
+    var project: Project?
+    var publication = Publication() {
+        didSet { revision &+= 1 }
+    }
+    private(set) var revision: UInt64 = 0
+    var pageIndex = 0
+    var styleClipboard: BalloonStyle?
+    var allBubbleShapes = false
+    var selectedIDs = [UUID]()
+    var activeTail = 0
+    var editingGroup: UUID?
+    var blockedHistoryPage: UUID?
+    var selection: Selection = .none
+    var tool = Tool.select
+    var compare: Selection = .none
+    var samplingWhite = false
+    var pendingLines = [DialogueLine]()
+    var activePanel: Int?
+    var dirty = false
+    var playingID: UUID?
+    var textSelection: TextSelection?
+    var loadingPage = false
+    var resourceProblem: String?
+    var labelRevision: UInt64 = 0
+    var finishedPreviews: UInt64 = 0
+    var filmSession: FilmWorkspace?
+}
+
+@MainActor @Observable final class ViewportState {
+    var showingFilm = false
+    var inspector = InspectorTab.object
+    var showInspector = true
+    var sheet: Sheet?
+    var warning: String?
+    var status = ""
+    var busy: String?
+    var navigation: ProjectNavigation?
+    var quickSearch = false
+    var showDialogue = false
+    var dialogueFocus = false
+    var dialogueQuery = ""
+    let zoomReadout = CanvasZoom()
+    // Continuous pan/zoom stays in the AppKit canvas, outside SwiftUI observation.
+    @ObservationIgnored weak var canvas: StudioCanvas?
+}
+
+/// Preserve the editor command API. The forwarding properties read the
+/// underlying registrar directly, so callers observe only the fields they use.
+@MainActor @Observable final class Studio {
+    let catalog: LibraryState
+    let editor = EditorState()
+    let viewport = ViewportState()
+
+    private(set) var library: Library {
+        get { catalog.library }
+        set { catalog.library = newValue }
+    }
+    private(set) var shortcuts: Shortcuts
     private let preferences: UserDefaults
     let updates: SoftwareUpdates
 
@@ -71,38 +139,83 @@ enum Destination: Equatable {
     }
     func layerTitle(_ layer: Element) -> String {
         if layer.kind == .bubble { return layer.bubble.text.isEmpty ? layer.title : layer.bubble.text }
+        _ = editor.labelRevision
         return preferences.string(forKey: labelKey(layer.id)) ?? layer.title
     }
     func renameLayer(_ id: UUID) {
         guard let item = doc.element(.layer(id)), !doc.isLocked(id), item.kind != .bubble,
             let name = prompt("重命名图层（仅本机）", initial: layerTitle(item)) else { return }
-        objectWillChange.send()
+        editor.labelRevision &+= 1
         preferences.set(name == item.title ? nil : name, forKey: labelKey(id))
     }
-    @Published var projects = [Project]()
-    @Published var legacyCount = 0
-    @Published var folders = [Folder]()
-    @Published var filter: ProjectFilter = .all
-    @Published var search = ""
-    @Published var order: ProjectOrder = .latest
-    @Published var project: Project?
-    @Published var showingFilm = false
-    var filmSession: FilmWorkspace?
-    lazy var speechAccount = SpeechAccount()
-    private(set) var revision: UInt64 = 0
-    @Published private(set) var publication = Publication() {
-        didSet { revision &+= 1 }
+    var projects: [Project] {
+        get { catalog.projects }
+        set { catalog.projects = newValue }
+        _modify { yield &catalog.projects }
     }
-    @Published private(set) var pageIndex = 0
+    var legacyCount: Int {
+        get { catalog.legacyCount }
+        set { catalog.legacyCount = newValue }
+    }
+    var folders: [Folder] {
+        get { catalog.folders }
+        set { catalog.folders = newValue }
+        _modify { yield &catalog.folders }
+    }
+    var filter: ProjectFilter {
+        get { catalog.filter }
+        set { catalog.filter = newValue }
+    }
+    var search: String {
+        get { catalog.search }
+        set { catalog.search = newValue }
+    }
+    var order: ProjectOrder {
+        get { catalog.order }
+        set { catalog.order = newValue }
+    }
+    var project: Project? {
+        get { editor.project }
+        set { editor.project = newValue }
+    }
+    var showingFilm: Bool {
+        get { viewport.showingFilm }
+        set { viewport.showingFilm = newValue }
+    }
+    var filmSession: FilmWorkspace? {
+        get { editor.filmSession }
+        set { editor.filmSession = newValue }
+    }
+    @ObservationIgnored lazy var speechAccount = SpeechAccount()
+    var revision: UInt64 { editor.revision }
+    private(set) var publication: Publication {
+        get { editor.publication }
+        set { editor.publication = newValue }
+        _modify { yield &editor.publication }
+    }
+    private(set) var pageIndex: Int {
+        get { editor.pageIndex }
+        set { editor.pageIndex = newValue }
+    }
     var currentPage: PublicationPage { publication.pages[pageIndex] }
     var pageCount: Int { publication.pages.count }
     // During a continuous edit keep the live geometry readable by the
     // canvas without invalidating every SwiftUI observer of the publication.
     let adjustedPreview = AdjustmentReadout()
-    private var interactionDraft: Artwork?
+    @ObservationIgnored private var interactionDraft: Artwork? {
+        didSet {
+            if interactionDraft == nil && oldValue != nil { editor.finishedPreviews &+= 1 }
+        }
+    }
     var previewingInteraction: Bool { interactionDraft != nil }
     var doc: Artwork {
-        get { interactionDraft ?? currentPage.artwork }
+        get {
+            guard let interactionDraft else { return currentPage.artwork }
+            // A view mounted mid-gesture must re-read the committed page on
+            // release, including when cancellation leaves revision unchanged.
+            _ = editor.finishedPreviews
+            return interactionDraft
+        }
         set {
             interactionDraft = nil
             publication.pages[pageIndex].artwork = newValue
@@ -124,72 +237,174 @@ enum Destination: Equatable {
         let video: UUID?
         let frame: Int?
     }
-    private var sessions = [UUID: PageSession]()
+    @ObservationIgnored private var sessions = [UUID: PageSession]()
     private var history = HistoryCoordinator()
     var layerClipboard: LayerPayload?
     var pasteCounts = [UUID: Int]()
     var pastePanels = [UUID: Int]()
-    @Published var styleClipboard: BalloonStyle?
-    @Published var allBubbleShapes = false
-    @Published var bubbleOrder: BubbleShapeOrder {
+    var styleClipboard: BalloonStyle? {
+        get { editor.styleClipboard }
+        set { editor.styleClipboard = newValue }
+    }
+    var allBubbleShapes: Bool {
+        get { editor.allBubbleShapes }
+        set { editor.allBubbleShapes = newValue }
+    }
+    var bubbleOrder: BubbleShapeOrder {
         didSet { if bubbleOrder != oldValue { bubbleOrder.persist(preferences) } }
     }
-    @Published var bubbleShelf: BubbleShelf {
+    var bubbleShelf: BubbleShelf {
         didSet { bubbleShelf.persist(preferences) }
     }
-    @Published var selectedIDs = [UUID]()
-    @Published var activeTail = 0
-    @Published var editingGroup: UUID?
-    @Published var blockedHistoryPage: UUID?
-    @Published var selection: Selection = .none
-    @Published var inspector = InspectorTab.object
-    @Published var showInspector = true
-    @Published var tool = Tool.select
-    @Published var sheet: Sheet?
+    var selectedIDs: [UUID] {
+        get { editor.selectedIDs }
+        set { editor.selectedIDs = newValue }
+        _modify { yield &editor.selectedIDs }
+    }
+    var activeTail: Int {
+        get { editor.activeTail }
+        set { editor.activeTail = newValue }
+    }
+    var editingGroup: UUID? {
+        get { editor.editingGroup }
+        set { editor.editingGroup = newValue }
+    }
+    var blockedHistoryPage: UUID? {
+        get { editor.blockedHistoryPage }
+        set { editor.blockedHistoryPage = newValue }
+    }
+    #if DEBUG
+        @ObservationIgnored var selectionDidChange: (() -> Void)?
+    #endif
+    var selection: Selection {
+        get { editor.selection }
+        set {
+            editor.selection = newValue
+            #if DEBUG
+                selectionDidChange?()
+            #endif
+        }
+    }
+    var inspector: InspectorTab {
+        get { viewport.inspector }
+        set { viewport.inspector = newValue }
+    }
+    var showInspector: Bool {
+        get { viewport.showInspector }
+        set { viewport.showInspector = newValue }
+    }
+    var tool: Tool {
+        get { editor.tool }
+        set { editor.tool = newValue }
+    }
+    var sheet: Sheet? {
+        get { viewport.sheet }
+        set { viewport.sheet = newValue }
+    }
     var retryOpen: (() -> Void)?
-    @Published var warning: String?
-    @Published var status = ""
-    @Published var busy: String?
-    @Published private(set) var navigation: ProjectNavigation?
-    @Published var compare: Selection = .none
-    @Published var samplingWhite = false
-    let zoomReadout = CanvasZoom()
-    @Published var quickSearch = false
-    @Published var showDialogue = false
-    @Published var dialogueFocus = false
-    @Published var dialogueQuery = ""
-    @Published var pendingLines = [DialogueLine]()
+    var warning: String? {
+        get { viewport.warning }
+        set { viewport.warning = newValue }
+    }
+    var status: String {
+        get { viewport.status }
+        set { viewport.status = newValue }
+    }
+    var busy: String? {
+        get { viewport.busy }
+        set { viewport.busy = newValue }
+    }
+    private(set) var navigation: ProjectNavigation? {
+        get { viewport.navigation }
+        set { viewport.navigation = newValue }
+    }
+    var compare: Selection {
+        get { editor.compare }
+        set { editor.compare = newValue }
+    }
+    var samplingWhite: Bool {
+        get { editor.samplingWhite }
+        set { editor.samplingWhite = newValue }
+    }
+    var zoomReadout: CanvasZoom { viewport.zoomReadout }
+    var quickSearch: Bool {
+        get { viewport.quickSearch }
+        set { viewport.quickSearch = newValue }
+    }
+    var showDialogue: Bool {
+        get { viewport.showDialogue }
+        set { viewport.showDialogue = newValue }
+    }
+    var dialogueFocus: Bool {
+        get { viewport.dialogueFocus }
+        set { viewport.dialogueFocus = newValue }
+    }
+    var dialogueQuery: String {
+        get { viewport.dialogueQuery }
+        set { viewport.dialogueQuery = newValue }
+    }
+    var pendingLines: [DialogueLine] {
+        get { editor.pendingLines }
+        set { editor.pendingLines = newValue }
+        _modify { yield &editor.pendingLines }
+    }
     var dialogueIndex = DialogueIndex()
-    @Published var activePanel: Int?
-    @Published var dirty = false
-    @Published var playingID: UUID?
-    weak var canvas: StudioCanvas?
-    weak var activeTextEditor: StudioTextView?
-    @Published var textSelection: TextSelection?
+    var activePanel: Int? {
+        get { editor.activePanel }
+        set { editor.activePanel = newValue }
+    }
+    var dirty: Bool {
+        get { editor.dirty }
+        set { editor.dirty = newValue }
+    }
+    var playingID: UUID? {
+        get { editor.playingID }
+        set { editor.playingID = newValue }
+    }
+    var canvas: StudioCanvas? {
+        get { viewport.canvas }
+        set { viewport.canvas = newValue }
+    }
+    @ObservationIgnored weak var activeTextEditor: StudioTextView?
+    var textSelection: TextSelection? {
+        get { editor.textSelection }
+        set { editor.textSelection = newValue }
+    }
     let player = PreviewPlayer()
     var sources = ResourceSet()
     private(set) var loadingPreview: ResourceSet?
     var provider: PageResourceProvider { PageResourceProvider(store: library.assets) }
     private var pendingFrame: Int?
-    private var resourceTask: Task<Void, Never>?
-    private var prefetch: Task<Void, Never>?
+    @ObservationIgnored private var resourceTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetch: Task<Void, Never>?
     private var turnDirection = 0
     private var repeatedDirection = false
-    private var resourceToken = UUID()
-    @Published private(set) var loadingPage = false
-    @Published private(set) var resourceProblem: String?
-    private var group: Snapshot?
+    @ObservationIgnored private var resourceToken = UUID()
+    private(set) var loadingPage: Bool {
+        get { editor.loadingPage }
+        set { editor.loadingPage = newValue }
+    }
+    private(set) var resourceProblem: String? {
+        get { editor.resourceProblem }
+        set { editor.resourceProblem = newValue }
+    }
+    // NSView.draw reads inGesture. Opening an undo group before the first
+    // unsnapped motion must not invalidate the canvas's backing bitmap.
+    private var pendingUndoName: String?
+    @ObservationIgnored private var group: Snapshot? {
+        didSet { pendingUndoName = group?.action }
+    }
     private var mergeDate = Date.distantPast
     private var mergeKey: String?
-    private var lastSaved: Publication?
-    private var lastName = ""
-    private var autoVersion: Int64?
+    @ObservationIgnored private var lastSaved: Publication?
+    @ObservationIgnored private var lastName = ""
+    @ObservationIgnored private var autoVersion: Int64?
     private var saving = false
-    private var saveWaiters = [CheckedContinuation<Void, Never>]()
+    @ObservationIgnored private var saveWaiters = [CheckedContinuation<Void, Never>]()
     var hasPendingSave: Bool { dirty || saving }
-    private var job: Task<Void, Never>?
-    private var incomingFiles = [URL]()
-    private var fileDebounce: Task<Void, Never>?
+    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var incomingFiles = [URL]()
+    @ObservationIgnored private var fileDebounce: Task<Void, Never>?
 
     // Finder sends a separate open event for each selected file.
     func receiveFile(_ url: URL) {
@@ -207,12 +422,12 @@ enum Destination: Equatable {
             load(urls)
         }
     }
-    private var request = UUID()
-    private var autoTimer: Timer?
-    private var lastFailure = Date.distantPast
+    @ObservationIgnored private var request = UUID()
+    @ObservationIgnored private var autoTimer: Timer?
+    @ObservationIgnored private var lastFailure = Date.distantPast
 
     init(library: Library, preferences: UserDefaults = .standard) {
-        self.library = library
+        catalog = LibraryState(library)
         self.preferences = preferences
         updates = SoftwareUpdates(defaults: preferences)
         bubbleOrder = BubbleShapeOrder(preferences: preferences)
@@ -242,9 +457,9 @@ enum Destination: Equatable {
         }
         return step.action
     }
-    var canUndo: Bool { group != nil || candidate(false) != nil }
+    var canUndo: Bool { pendingUndoName != nil || candidate(false) != nil }
     var canRedo: Bool { candidate(true) != nil }
-    var undoName: String { group?.action ?? actionName(false) }
+    var undoName: String { pendingUndoName ?? actionName(false) }
     var redoName: String { actionName(true) }
     var inGesture: Bool { group != nil }
     var currentFolder: Int64? {
@@ -835,7 +1050,7 @@ enum Destination: Equatable {
         if mode == "manga" || mode == "collage" { pageMode(mode == "manga") }
         fit()
     }
-    func run<T>(_ label: String, navigation: ProjectNavigation? = nil,
+    func run<T: Sendable>(_ label: String, navigation: ProjectNavigation? = nil,
         work: @escaping @Sendable () async throws -> T, done: @escaping (T) -> Void) {
         guard self.navigation != .returning else { return }
         let token = UUID()

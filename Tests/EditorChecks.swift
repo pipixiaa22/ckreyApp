@@ -1,11 +1,57 @@
 import AppKit
 import Foundation
+import Observation
+import os
 
 extension Checks {
+    @MainActor private static func observationBoundaries(_ model: Studio) throws {
+        func observe(_ read: () -> Void) -> () -> Bool {
+            let flag = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking { read() } onChange: { flag.withLock { $0 = true } }
+            return { flag.withLock { $0 } }
+        }
+        let catalog = observe { _ = LibraryCatalog(model) }
+        let selection = observe { _ = model.selection }
+        let page = observe { _ = model.doc }
+        let status = observe { _ = model.status }
+        model.status = "测试提示"
+        model.zoomReadout.scale = 1.5
+        try check(status() && !catalog() && !selection() && !page(), "提示和缩放不得使目录或页面失效")
+        model.selection = .base
+        try check(selection() && !page() && !catalog(), "选区不应改变文档")
+        let version = model.revision
+        let command = observe { _ = model.canUndo; _ = model.undoName }
+        let canvas = observe { _ = model.inGesture }
+        model.beginGroup("测试手势")
+        try check(command() && model.canUndo && model.undoName == "测试手势", "撤销菜单应订阅操作名")
+        try check(!canvas() && model.inGesture, "开始分组不应提前重绘画布")
+        var draft = model.doc
+        draft.pageTitle = "仅供交互"
+        model.previewInteraction(draft)
+        try check(!page() && model.doc == draft && model.revision == version)
+        let duringGesture = observe { _ = model.doc }
+        model.previewInteraction(draft)
+        try check(!duringGesture(), "手势中的每步不应重新构建检查器")
+        model.endGroup(cancel: true)
+        try check(duringGesture(), "手势取消必须刷新中途挂载的视图")
+        try check(!model.inGesture && !model.canUndo && model.undoName.isEmpty, "取消后应清除临时撤销项")
+        try check(!page() && model.doc != draft && model.revision == version)
+        model.doc = draft
+        try check(page() && model.revision == version + 1 && !catalog(), "文档提交应只产生一次修订")
+        model.doc = Artwork()
+        model.search = "测试检索"
+        try check(catalog(), "目录必须响应搜索变化")
+        model.search = ""
+        model.status = ""
+        model.zoomReadout.scale = 1
+        model.selection = .none
+    }
+
     @MainActor static func editing(_ root: URL) async throws {
         let library = try Library(root: root.appendingPathComponent("edit-session"))
         let model = Studio(library: library)
         model.newProject()
+        try observationBoundaries(model)
         await model.home()
         try check(try library.list().isEmpty, "empty document should not save")
         let colors = ["#4488dd", "#e08031", "#56ab84"]

@@ -3,7 +3,7 @@ import SwiftUI
 // Keep navigation and the primary action in stable slots. The title never
 // inherits the library sidebar's width as a temporary leading inset.
 struct StudioToolbar: ToolbarContent {
-    @ObservedObject var studio: Studio
+    let studio: Studio
 
     var body: some ToolbarContent {
         if studio.showingFilm, let work = studio.filmSession {
@@ -35,7 +35,7 @@ struct StudioToolbar: ToolbarContent {
 }
 
 private struct ProjectNavigationButtons: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @AppStorage("library-sidebar-visible") private var showSidebar = true
 
     var body: some View {
@@ -71,7 +71,7 @@ private struct ProjectNavigationButtons: View {
 // Each editor action gets an NSToolbarItem. Grouping icon-only buttons
 // inside one item makes AppKit reuse its first label for every action.
 private struct ProjectTools: ToolbarContent {
-    @ObservedObject var studio: Studio
+    let studio: Studio
 
     var body: some ToolbarContent {
         if studio.editing {
@@ -140,7 +140,7 @@ private struct ProjectTools: ToolbarContent {
 }
 
 private struct PrimaryButton: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
 
     var body: some View {
         Button {
@@ -156,7 +156,7 @@ private struct PrimaryButton: View {
 }
 
 private struct ProjectMenu: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
 
     var body: some View {
         Menu {
@@ -186,7 +186,7 @@ private struct ProjectMenu: View {
 }
 
 private struct LibrarySearch: View {
-    @ObservedObject var studio: Studio
+    @Bindable var studio: Studio
     @FocusState private var searchFocus: Bool
     var body: some View {
         HStack {

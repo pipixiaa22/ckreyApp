@@ -253,6 +253,9 @@ extension Studio {
 /// the latest recipe, never wait on the main thread for a drawable or GPU.
 private final class PhotoPipeline: @unchecked Sendable {
     let device: MTLDevice
+    // Configured once by the view before submission. The worker's only
+    // interaction with the layer is CAMetalLayer's drawable acquisition.
+    let output = CAMetalLayer()
     private let commands: MTLCommandQueue
     private let queue = DispatchQueue(label: "manga.photo.preview", qos: .userInitiated)
     private let lock = NSLock()
@@ -273,13 +276,13 @@ private final class PhotoPipeline: @unchecked Sendable {
         queue.async { [weak self] in self?.source = nil }
     }
 
-    func render(_ input: CGImage, _ recipe: Adjustments, on layer: CAMetalLayer,
+    func render(_ input: CGImage, _ recipe: Adjustments,
                 finished: @escaping @MainActor @Sendable (Bool) -> Void) {
         let ticket = lock.withLock { generation += 1; return generation }
         queue.async { [weak self] in
             guard let self, self.lock.withLock({ self.generation == ticket }) else { return }
             autoreleasepool {
-                guard let buffer = self.commands.makeCommandBuffer(), let drawable = layer.nextDrawable() else {
+                guard let buffer = self.commands.makeCommandBuffer(), let drawable = self.output.nextDrawable() else {
                     Task { @MainActor in finished(false) }
                     return
                 }
@@ -319,13 +322,17 @@ private final class PhotoPipeline: @unchecked Sendable {
 /// Three planes preserve occlusion. The two static bands are built only
 /// once on a worker; the middle one is displayed directly by Core Animation.
 @MainActor final class PhotoPreview: NSView {
-    private let metal = CAMetalLayer()
+    private var metal: CAMetalLayer { pipeline.output }
     private let pipeline: PhotoPipeline
     private let input: CGImage
     private var ready = false
     private var scheduled: Adjustments?
     private var setup: Task<Void, Never>?
-    private var pressure: NSObjectProtocol?
+    private final class PressureObservation {
+        var token: NSObjectProtocol?
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+    private let pressure = PressureObservation()
     private(set) var presented = 0
     let target: Selection
     override var isFlipped: Bool { true }
@@ -456,7 +463,7 @@ private final class PhotoPipeline: @unchecked Sendable {
             if self.presented > 0 { self.layer?.opacity = 1 }
             CATransaction.commit()
         }
-        pressure = NotificationCenter.default.addObserver(forName: ImageMemory.purge, object: nil, queue: .main) {
+        pressure.token = NotificationCenter.default.addObserver(forName: ImageMemory.purge, object: nil, queue: .main) {
             [weak self, weak canvas] note in
             guard note.object as? ImageMemory === store else { return }
             MainActor.assumeIsolated {
@@ -465,12 +472,11 @@ private final class PhotoPipeline: @unchecked Sendable {
         }
     }
     required init?(coder: NSCoder) { nil }
-    deinit { if let pressure { NotificationCenter.default.removeObserver(pressure) } }
 
     func update(_ recipe: Adjustments) {
         guard scheduled != recipe else { return }
         scheduled = recipe
-        pipeline.render(input, recipe, on: metal) { [weak self] ok in
+        pipeline.render(input, recipe) { [weak self] ok in
             guard let self, let canvas = self.superview as? StudioCanvas else { return }
             guard ok else { canvas.discardPhoto(self); return }
             self.presented += 1

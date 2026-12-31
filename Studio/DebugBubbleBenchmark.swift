@@ -97,6 +97,9 @@
                         durations.append((CACurrentMediaTime() - begin) * 1000)
                     }
                     let redraws = canvas.artworkDraws - draws
+                    if count == 16 && operation == "move" && redraws > 1 {
+                        throw StudioError("吸附中的移动重复绘制底图")
+                    }
                     guard let item = studio.current, item.id == target.id,
                         operation == "move" ? item.pose.pos.x > center.x + 670 :
                         operation == "resize" ? item.localRect.width > 1490 : item.pose.rotation == 120

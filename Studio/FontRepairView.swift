@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct EditorNotices: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject private var fonts = FontCatalog.shared
     @State private var missing = [FontUse]()
     private struct Scan: Equatable {
@@ -62,7 +62,7 @@ struct EditorNotices: View {
 }
 
 struct FontRepairSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject private var catalog = FontCatalog.shared
     @State private var currentPageOnly = false
     @State private var enabled = Set<String>()
@@ -183,7 +183,7 @@ private struct OverflowDifference: View {
             .font(.caption).foregroundStyle((count ?? 0) > 0 ? Color.orange : .secondary)
             .task(id: replacement) {
                 count = nil
-                let value = await Task.detached(priority: .utility) {
+                let value = await Task.detached(priority: .utility) { [items, replacement] in
                     items.filter { item in
                         !item.locked && item.balloon.overflowingLobes.isEmpty
                             && !item.replacing(with: replacement).overflowingLobes.isEmpty

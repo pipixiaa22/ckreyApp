@@ -5,8 +5,8 @@ import SwiftUI
 /// transport and upload each publish independently so every playback tick
 /// doesn't trigger a redraw of the inspector or gallery.
 struct FilmView: View {
-    @ObservedObject var studio: Studio
-    @ObservedObject var work: FilmWorkspace
+    let studio: Studio
+    @Bindable var work: FilmWorkspace
     @State private var monitor: Any?
 
     var body: some View {
@@ -205,8 +205,8 @@ extension View {
 }
 
 struct FilmStage: View {
-    @ObservedObject var work: FilmWorkspace
-    @ObservedObject var player: FilmPlayback
+    let work: FilmWorkspace
+    let player: FilmPlayback
     @State private var reference: CGImage?
     @State private var showNumbers = true
     private struct ReferenceKey: Equatable {
@@ -346,11 +346,14 @@ enum FilmStyle {
 }
 
 private struct FilmPageRail: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     let studio: Studio
     @Environment(\.studioReduceMotion) private var reduced
 
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("rail") { Self._printChanges() } }()
+        #endif
         let scenes = work.draft.scenes
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -359,6 +362,9 @@ private struct FilmPageRail: View {
                     move: { id, index in work.moveScene(id, to: scenes[index].id) }
                 ) { index in
                     let scene = scenes[index]
+                    #if DEBUG
+                        let _ = BodyProbe.hit("card")
+                    #endif
                     let selected = scene.id == work.sceneID
                     let page = studio.publication.pages.first { $0.id == scene.page }
                     Button {
@@ -391,9 +397,12 @@ private struct FilmPageRail: View {
 }
 
 private struct FilmTransport: View {
-    @ObservedObject var work: FilmWorkspace
-    @ObservedObject var player: FilmPlayback
+    let work: FilmWorkspace
+    @Bindable var player: FilmPlayback
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("transport") { Self._printChanges() } }()
+        #endif
         HStack(spacing: 10) {
             Button {
                 player.toggle()
@@ -426,7 +435,7 @@ private struct FilmTransport: View {
 }
 
 struct FilmJobBar: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var delivery: FilmDelivery
     var body: some View {
         if delivery.running || delivery.result != nil || delivery.error != nil {

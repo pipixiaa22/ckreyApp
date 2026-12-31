@@ -14,6 +14,9 @@ struct LibraryCatalog: Equatable {
     let opening: String?
 
     @MainActor init(_ studio: Studio) {
+        #if DEBUG
+            _ = BodyProbe.hit("catalog")
+        #endif
         projects = studio.projects
         folders = studio.folders
         filter = studio.filter
@@ -22,6 +25,15 @@ struct LibraryCatalog: Equatable {
         status = studio.editing ? "" : studio.status
         legacyCount = studio.legacyCount
         if case .opening(let id) = studio.navigation { opening = id } else { opening = nil }
+    }
+}
+
+/// Create the snapshot here so unrelated sheet and toolbar changes in StudioRoot
+/// do not even enumerate the inputs of a hidden library.
+struct LibraryHost: View {
+    let studio: Studio
+    var body: some View {
+        LibraryView(studio: studio, catalog: LibraryCatalog(studio))
     }
 }
 
@@ -37,6 +49,9 @@ struct LibraryView: View {
     private var width: CGFloat { (sidebarWidth + resize).bounded(188, 300) }
 
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("library") { Self._printChanges() } }()
+        #endif
         HStack(spacing: 0) {
             if showSidebar {
                 VStack(spacing: 0) {
@@ -471,7 +486,7 @@ struct ProjectCard: View {
 }
 
 struct HistoryView: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let project: Project
     @State private var versions = [Revision]()
     @State private var selected: Int64?

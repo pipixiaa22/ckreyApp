@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TimelineViewBar: View {
-    @ObservedObject var studio: Studio
+    @Bindable var studio: Studio
     @ObservedObject var player: PreviewPlayer
     @Environment(\.studioReduceMotion) private var reduced
     var body: some View {
@@ -91,7 +91,7 @@ struct TimelineViewBar: View {
 }
 
 struct ScrubTrack: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject var player: PreviewPlayer
     let media: Media, info: MovieInfo
     @State private var mode = 0

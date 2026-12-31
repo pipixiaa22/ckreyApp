@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct FilmInspector: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @State private var hovered = false
     @Environment(\.studioReduceMotion) private var reduced
     var body: some View {
@@ -333,8 +333,8 @@ struct FilmInspector: View {
 }
 
 private struct FilmCandidates: View {
-    @ObservedObject var work: FilmWorkspace
-    @ObservedObject var player: FilmPlayback
+    let work: FilmWorkspace
+    let player: FilmPlayback
     let cue: FilmCue
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -367,7 +367,7 @@ private struct FilmCandidates: View {
 
 private struct FilmRow: View {
     static let height: CGFloat = 50
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     let cue: FilmCue
     let index: Int
     @State private var targeted = false

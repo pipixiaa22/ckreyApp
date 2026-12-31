@@ -1,5 +1,5 @@
 import AppKit
-import Combine
+import Observation
 
 enum FilmPanel: String, Identifiable {
     case pages, roles, speech, generate, assign, sync, music, scene, export, split, overview
@@ -16,53 +16,53 @@ enum FilmImport {
 
 /// The transient editor (selection, playback and network tasks) never enters
 /// the document. Only explicit edits install a draft in the project history.
-@MainActor final class FilmWorkspace: ObservableObject {
-    weak var studio: Studio?
+@MainActor @Observable final class FilmWorkspace {
+    @ObservationIgnored weak var studio: Studio?
     let store: AssetStore
     let projectID: String?
     let player = FilmPlayback()
     let delivery = FilmDelivery()
-    @Published private(set) var draft: FilmDraft
+    private(set) var draft: FilmDraft
     private let initial: FilmDraft
     private(set) var revision: UInt64
-    @Published var plan: FilmPlan?
-    @Published var sceneID: UUID
-    @Published var cueID: UUID?
-    @Published var checked = Set<UUID>()
-    @Published var panel: FilmPanel?
-    @Published var showTimeline = false
-    @Published var ordering: [UUID]?
-    @Published var assigningRole: UUID?
-    @Published var message = ""
-    @Published var problem: String?
-    @Published var loading = false
-    @Published var voiceTaskLabel: String?
-    @Published var failures: [UUID: String] = [:]
+    var plan: FilmPlan?
+    var sceneID: UUID
+    var cueID: UUID?
+    var checked = Set<UUID>()
+    var panel: FilmPanel?
+    var showTimeline = false
+    var ordering: [UUID]?
+    var assigningRole: UUID?
+    var message = ""
+    var problem: String?
+    var loading = false
+    var voiceTaskLabel: String?
+    var failures: [UUID: String] = [:]
     let account: SpeechAccount
     var voices: [SpeechVoice] { account.voices }
     var models: [SpeechModel] { account.models }
     var service: ElevenSpeech? { account.client }
     var speechSelection: Set<UUID>?
-    @Published var speechBatch: FilmSpeechBatch?
+    var speechBatch: FilmSpeechBatch?
     var jobs: [FilmSpeechJob] { speechBatch?.items.map(\.job) ?? [] }
-    @Published var pendingSources = [FilmSource]()
-    @Published var mappingIDs = [UUID]()
-    @Published var splitSource: FilmSource?
-    @Published var splitIDs = [UUID]()
-    @Published var modeHint = true
+    var pendingSources = [FilmSource]()
+    var mappingIDs = [UUID]()
+    var splitSource: FilmSource?
+    var splitIDs = [UUID]()
+    var modeHint = true
     var overviewFilter = 0
     func overview(_ filter: Int = 0) {
         overviewFilter = filter
         panel = .overview
     }
-    @Published var waveforms: [AssetRef: [Float]] = [:]
-    private var building: Task<Void, Never>?
-    var loadingAudio: Task<Void, Never>?
-    var queue: Task<Void, Never>?
-    private var pendingWaves = Set<AssetRef>()
-    private var waveWorker: Task<Void, Never>?
+    var waveforms: [AssetRef: [Float]] = [:]
+    @ObservationIgnored private var building: Task<Void, Never>?
+    @ObservationIgnored var loadingAudio: Task<Void, Never>?
+    @ObservationIgnored var queue: Task<Void, Never>?
+    @ObservationIgnored private var pendingWaves = Set<AssetRef>()
+    @ObservationIgnored private var waveWorker: Task<Void, Never>?
     private(set) var active = true
-    private var token = UUID()
+    @ObservationIgnored private var token = UUID()
     private var savedPosition: (scene: UUID, local: Int)?
     private(set) var lines: [FilmCue] = []
     private var enabled = Set<UUID>()

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct FilmExportSheet: View {
-    @ObservedObject var work: FilmWorkspace
+    let work: FilmWorkspace
     @ObservedObject var delivery: FilmDelivery
     @State private var local = true
     @State private var codec = FilmCodec.h264

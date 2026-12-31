@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BubbleSettings: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @Binding var shelf: BubbleShelf
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
 

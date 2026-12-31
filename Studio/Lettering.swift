@@ -39,8 +39,8 @@ enum Lettering {
         }
     }
     final class Layout {
-        var lines: [Line]
-        var spacing: CGFloat
+        let lines: [Line]
+        let spacing: CGFloat
         var height: CGFloat {
             lines.reduce(CGFloat.zero) { $0 + $1.height } + CGFloat(max(0, lines.count - 1)) * spacing
         }
@@ -50,11 +50,13 @@ enum Lettering {
             self.spacing = spacing
         }
     }
-    static let cache: NSCache<NSString, Layout> = {
-        let c = NSCache<NSString, Layout>()
-        c.countLimit = 300
-        return c
-    }()
+    // NSCache supports concurrent access. A published layout is immutable.
+    private final class LayoutCache: @unchecked Sendable {
+        let entries = NSCache<NSString, Layout>()
+        init() { entries.countLimit = 300 }
+    }
+    private static let layouts = LayoutCache()
+    static func clearCache() { layouts.entries.removeAllObjects() }
     private static func attributes(_ b: Balloon, _ size: CGFloat) -> [NSAttributedString.Key: Any] {
         var a: [NSAttributedString.Key: Any] = [
             .font: font(b.family, size, b.bold, b.italic), .kern: b.letter_spacing,
@@ -95,7 +97,7 @@ enum Lettering {
         let key =
             "\(b.font)|\(b.font_pt)|\(b.style)|\(b.fill)|\(b.text_color)|\(b.border)|\(b.border_width)|\(b.text_outline_width)|\(b.outline)|\(b.text_halo)|\(b.letter_spacing)|\(b.line_spacing)|\(box.size)|\(b.fit_mode)|\(b.fit_display)|\(text)"
             as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+        if let hit = layouts.entries.object(forKey: key) { return hit }
         let result: Layout
         if b.fit_mode && !b.fit_display.isEmpty {
             let lines = b.fit_display.map { f in
@@ -121,7 +123,7 @@ enum Lettering {
             }
             result = chosen
         }
-        cache.setObject(result, forKey: key)
+        layouts.entries.setObject(result, forKey: key)
         return result
     }
     static func draw(_ b: Balloon, in c: CGContext, hideLobe: Int? = nil, reveal: [Int: FilmInk] = [:]) {

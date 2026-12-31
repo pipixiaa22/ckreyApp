@@ -3,11 +3,11 @@ import Foundation
 import Security
 
 enum FilmCredential {
-    private static let query: [String: Any] = [
+    private static var query: [String: Any] { [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "local.mangastudio.elevenlabs",
         kSecAttrAccount as String: "personal-key",
-    ]
+    ] }
     static func read() throws -> String? {
         var options = query
         options[kSecReturnData as String] = true

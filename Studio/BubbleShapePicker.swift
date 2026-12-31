@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BubbleShapePicker: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var pinnedChoice: String?
     private struct Arrangement {
         let original: BubbleShapeOrder
@@ -47,7 +47,7 @@ struct BubbleShapePicker: View {
             }
             .controlSize(.small).studioButtons(.borderless).frame(height: 17)
             if let arrangement {
-                BubbleSortingGrid(order: Binding(get: { arrangement.visible }, set: reorder))
+                BubbleSortingGrid(order: Binding(get: { arrangement.visible }, set: { reorder($0) }))
                     .padding(.vertical, 4)
                 HStack {
                     Text("拖动排序，前 8 项收起后保留").font(.caption).foregroundStyle(.secondary)

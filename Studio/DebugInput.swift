@@ -1,6 +1,5 @@
 #if DEBUG
     import AppKit
-    import Combine
 
     extension DebugTour {
         // Send real down/up pairs through AppKit. Calling select() directly misses
@@ -55,10 +54,10 @@
                 CATransaction.flush()
                 let initial = canvas.artworkDraws
                 var updates = [Double](), commits = [Double]()
-                let monitor = studio.$selection.dropFirst().sink { _ in
+                studio.selectionDidChange = {
                     updates.append((CACurrentMediaTime() - stamp) * 1000)
                 }
-                defer { monitor.cancel() }
+                defer { studio.selectionDidChange = nil }
                 for i in 0..<10 {
                     let first = i.isMultiple(of: 2)
                     let expected = first ? top : second

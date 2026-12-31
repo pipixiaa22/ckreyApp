@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DialoguePanel: View {
-    @ObservedObject var studio: Studio
+    @Bindable var studio: Studio
     @FocusState private var searching: Bool
     @State private var replacement = ""
     @State private var draft: DialogueDraft?

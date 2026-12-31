@@ -29,16 +29,15 @@ enum MovieExport {
         guard let driver = clips.first, driver.timeline.count > 0 else { throw StudioError("没有可导出的视频帧。请检查入点和出点。") }
         let output = destination.deletingLastPathComponent().appendingPathComponent(".manga-\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: output) }
-        let audio = try await soundtrack(driver)
         let size = style.outputSize(renderer.doc.rect.size)
         let even = Int(size.width).isMultiple(of: 2) && Int(size.height).isMultiple(of: 2)
         do {
-            try await frames(renderer, style: style, clips: clips, url: output, sound: audio,
+            try await frames(renderer, style: style, clips: clips, url: output,
                              metal: even ? FilmMetal() : nil, progress: progress)
         } catch is FilmMetal.Unavailable {
             try Task.checkCancellation()
             try? FileManager.default.removeItem(at: output)
-            try await frames(renderer, style: style, clips: clips, url: output, sound: audio, metal: nil, progress: progress)
+            try await frames(renderer, style: style, clips: clips, url: output, metal: nil, progress: progress)
         }
         try Task.checkCancellation()
         guard rename(output.path, destination.path) == 0 else { throw StudioError("无法写入目标文件，请检查权限和磁盘空间。") }
@@ -46,8 +45,9 @@ enum MovieExport {
     }
 
     private static func frames(
-        _ renderer: Renderer, style: FrameDesign, clips: [Clip], url: URL, sound: AVComposition?, metal: FilmMetal?, progress: @escaping (Double) async -> Void
+        _ renderer: Renderer, style: FrameDesign, clips: [Clip], url: URL, metal: FilmMetal?, progress: @escaping (Double) async -> Void
     ) async throws {
+        let sound = try await Soundtrack(clips[0])
         let plan = clips[0].timeline
         let doc = renderer.doc
         let frame = style.geometry(doc.rect.size)
@@ -123,62 +123,61 @@ enum MovieExport {
             if let sound, let audio {
                 let track = WriterLane(writer, audio)
                 group.addTask {
-                    try await track.run { try await appendSound(sound, plan, writer, audio, track) }
+                    do { try await track.run { try await sound.append(plan, to: track) } }
+                    catch { lane.fail(error); throw error }
                 }
             }
-            group.addTask {
-                try await lane.run {
-                    var render = initial
-                    var previous = [UUID: Int]()
-                    var cached: CVPixelBuffer?
-                    for index in 0..<plan.count {
-                        try await lane.reserve()
-                        let t = Double(index) / rate
-                        var changed = false
-                        for clip in clips {
-                            let source = clip.timeline.frame(at: t)
-                            if previous[clip.id] == source { continue }
-                            render.frames[clip.id] = try await clip.decoder.image(source, reverse: clip.timeline.reverse)
-                            previous[clip.id] = source
-                            changed = true
-                        }
-                        if changed || cached == nil {
-                            func paint(_ ctx: CGContext) {
-                                ctx.saved {
-                                    ctx.scaleBy(x: CGFloat(w) / frame.size.width, y: CGFloat(h) / frame.size.height)
-                                    ctx.fill(CGRect(origin: .zero, size: frame.size), color: "#000000".ink)
-                                    ctx.interpolationQuality = .medium
-                                    style.draw(frame, ctx) {
-                                        ctx.scaleBy(x: frame.content.width / doc.rect.width, y: frame.content.height / doc.rect.height)
-                                        ctx.translateBy(x: -doc.rect.minX, y: -doc.rect.minY)
-                                        render.draw(ctx)
-                                        if let overlay { ctx.picture(overlay, in: doc.rect) }
-                                    }
-                                }
-                            }
-                            if let metal, let surface {
-                                autoreleasepool { paint(surface.context) }
-                                surface.context.flush()
-                                surface.revision += 1
-                                cached = try await metal.render(surface, next: nil, amount: 0, black: false, pool: pool)
-                            } else {
-                                cached = try autoreleasepool {
-                                    let image = try Raster.make(CGSize(width: w, height: h), draw: paint)
-                                    return try FilmExport.pixelBuffer(pool, image: image)
-                                }
-                            }
-                        }
-                        guard let buffer = cached else { throw StudioError("视频缓存不足") }
-                        let pts = CMTime(seconds: t, preferredTimescale: 60000)
-                        try lane.submit(last: index == plan.count - 1) {
-                            guard adapter.append(buffer, withPresentationTime: pts) else {
-                                throw writer.error ?? StudioError("视频编码失败")
-                            }
-                        }
-                        if index % 4 == 0 { await progress(Double(index + 1) / Double(plan.count) * 0.95) }
+            try await lane.run {
+                var render = initial
+                var previous = [UUID: Int]()
+                var cached: CVPixelBuffer?
+                for index in 0..<plan.count {
+                    try await lane.reserve()
+                    let t = Double(index) / rate
+                    var changed = false
+                    for clip in clips {
+                        let source = clip.timeline.frame(at: t)
+                        if previous[clip.id] == source { continue }
+                        render.frames[clip.id] = try await clip.decoder.image(source, reverse: clip.timeline.reverse)
+                        previous[clip.id] = source
+                        changed = true
                     }
-                    _ = try await lane.finish()
+                    if changed || cached == nil {
+                        func paint(_ ctx: CGContext) {
+                            ctx.saved {
+                                ctx.scaleBy(x: CGFloat(w) / frame.size.width, y: CGFloat(h) / frame.size.height)
+                                ctx.fill(CGRect(origin: .zero, size: frame.size), color: "#000000".ink)
+                                ctx.interpolationQuality = .medium
+                                style.draw(frame, ctx) {
+                                    ctx.scaleBy(x: frame.content.width / doc.rect.width, y: frame.content.height / doc.rect.height)
+                                    ctx.translateBy(x: -doc.rect.minX, y: -doc.rect.minY)
+                                    render.draw(ctx)
+                                    if let overlay { ctx.picture(overlay, in: doc.rect) }
+                                }
+                            }
+                        }
+                        if let metal, let surface {
+                            autoreleasepool { paint(surface.context) }
+                            surface.context.flush()
+                            surface.revision += 1
+                            cached = try await metal.render(surface, next: nil, amount: 0, black: false, pool: pool)
+                        } else {
+                            cached = try autoreleasepool {
+                                let image = try Raster.make(CGSize(width: w, height: h), draw: paint)
+                                return try FilmExport.pixelBuffer(pool, image: image)
+                            }
+                        }
+                    }
+                    guard let buffer = cached else { throw StudioError("视频缓存不足") }
+                    let pts = CMTime(seconds: t, preferredTimescale: 60000)
+                    try lane.submit(last: index == plan.count - 1) {
+                        guard adapter.append(buffer, withPresentationTime: pts) else {
+                            throw writer.error ?? StudioError("视频编码失败")
+                        }
+                    }
+                    if index % 4 == 0 { await progress(Double(index + 1) / Double(plan.count) * 0.95) }
                 }
+                _ = try await lane.finish()
             }
             for try await _ in group {}
         }
@@ -189,86 +188,89 @@ enum MovieExport {
         guard writer.status == .completed else { throw writer.error ?? StudioError("视频写入失败") }
     }
 
-    private static func soundtrack(_ clip: Clip) async throws -> AVComposition? {
-        guard !clip.muted else { return nil }
-        let asset = AVURLAsset(url: clip.info.url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
-        let mix = AVMutableComposition()
-        guard let audio = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-        else { throw StudioError("无法添加声音轨道") }
-        let available = try await track.load(.timeRange)
-        var pos = CMTime.zero
-        for interval in clip.timeline.ranges {
-            let start = clip.info.time(interval.lowerBound)
-            let span = CMTime(seconds: Double(interval.count) / clip.info.fps, preferredTimescale: 60000)
-            let actual = CMTimeRange(start: start, duration: span).intersection(available)
-            if !actual.isEmpty && actual.isValid {
-                try audio.insertTimeRange(actual, of: track, at: pos + (actual.start - start))
-            }
-            pos = pos + span
-        }
-        guard pos.seconds > 0 else { return nil }
-        if clip.timeline.rate != 1 {
-            let scaled = CMTime(seconds: clip.timeline.duration, preferredTimescale: 60000)
-            audio.scaleTimeRange(.init(start: .zero, duration: pos), toDuration: scaled)
-        }
-        return mix
-    }
+    // Keep both AVFoundation objects on the same actor throughout reading.
+    private actor Soundtrack {
+        let asset: AVComposition
+        let tracks: [AVAssetTrack]
 
-    // Read the edited composition directly into the AAC input. Reverse
-    // playback visits bounded time windows backwards, never the entire file.
-    private static func appendSound(_ asset: AVComposition, _ plan: Timeline, _ writer: AVAssetWriter,
-                                    _ input: AVAssetWriterInput, _ lane: WriterLane) async throws {
-        let format = try FilmExport.pcmFormat()
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let total = max(1, FilmClock.samples(plan.duration))
-        var sent = 0
-        while sent < total {
-            try Task.checkCancellation()
-            let length = min(48000 * 8, total - sent)
-            let offset = plan.reverse ? total - sent - length : sent
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2,
-                AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false])
-            output.audioTimePitchAlgorithm = .timeDomain
-            guard reader.canAdd(output) else { throw StudioError("无法读取剪切音轨") }
-            reader.add(output)
-            reader.timeRange = CMTimeRange(start: CMTime(value: Int64(offset), timescale: 48000),
-                                          duration: CMTime(value: Int64(length), timescale: 48000))
-            guard reader.startReading() else { throw reader.error ?? StudioError("无法开始读取音轨") }
-            var block = [Float](repeating: 0, count: length * 2)
-            while let sample = output.copyNextSampleBuffer() {
-                try Task.checkCancellation()
-                guard let data = CMSampleBufferGetDataBuffer(sample) else { throw StudioError("缺少音频数据") }
-                let at = Int(CMTimeConvertScale(CMSampleBufferGetPresentationTimeStamp(sample), timescale: 48000,
-                                               method: .default).value) - offset
-                let count = min(CMBlockBufferGetDataLength(data) / 8, length - at) - max(0, -at)
-                if count <= 0 { continue }
-                let status = block.withUnsafeMutableBytes {
-                    CMBlockBufferCopyDataBytes(data, atOffset: max(0, -at) * 8, dataLength: count * 8,
-                                               destination: $0.baseAddress!.advanced(by: max(0, at) * 8))
+        init?(_ clip: Clip) async throws {
+            guard !clip.muted else { return nil }
+            let asset = AVURLAsset(url: clip.info.url)
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
+            let mix = AVMutableComposition()
+            guard let audio = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw StudioError("无法添加声音轨道") }
+            let available = try await track.load(.timeRange)
+            var pos = CMTime.zero
+            for interval in clip.timeline.ranges {
+                let start = clip.info.time(interval.lowerBound)
+                let span = CMTime(seconds: Double(interval.count) / clip.info.fps, preferredTimescale: 60000)
+                let actual = CMTimeRange(start: start, duration: span).intersection(available)
+                if !actual.isEmpty && actual.isValid {
+                    try audio.insertTimeRange(actual, of: track, at: pos + (actual.start - start))
                 }
-                guard status == noErr else { throw StudioError("无法解码声音") }
+                pos = pos + span
             }
-            guard reader.status == .completed else { throw reader.error ?? StudioError("读入声音失败") }
-            if plan.reverse {
-                for i in 0..<(length / 2) {
-                    let j = length - 1 - i
-                    block.swapAt(i * 2, j * 2)
-                    block.swapAt(i * 2 + 1, j * 2 + 1)
-                }
+            guard pos.seconds > 0 else { return nil }
+            if clip.timeline.rate != 1 {
+                let scaled = CMTime(seconds: clip.timeline.duration, preferredTimescale: 60000)
+                audio.scaleTimeRange(.init(start: .zero, duration: pos), toDuration: scaled)
             }
-            for i in stride(from: 0, to: length, by: 4096) {
-                try await lane.reserve()
-                let n = min(4096, length - i)
-                let sample = try FilmExport.sampleBuffer(Array(block[i * 2..<(i + n) * 2]), at: sent, format: format)
-                sent += n
-                try lane.submit(last: sent == total) {
-                    guard input.append(sample) else { throw writer.error ?? StudioError("写入音轨失败") }
-                }
-            }
+            self.asset = mix
+            self.tracks = [audio]
         }
-        _ = try await lane.finish()
+
+        // Read the edited composition directly into the AAC input. Reverse
+        // playback visits bounded time windows backwards, never the entire file.
+        func append(_ plan: Timeline, to lane: WriterLane) async throws {
+            let format = try FilmExport.pcmFormat()
+            let total = max(1, FilmClock.samples(plan.duration))
+            var sent = 0
+            while sent < total {
+                try Task.checkCancellation()
+                let length = min(48000 * 8, total - sent)
+                let offset = plan.reverse ? total - sent - length : sent
+                let reader = try AVAssetReader(asset: asset)
+                let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2,
+                    AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false])
+                output.audioTimePitchAlgorithm = .timeDomain
+                guard reader.canAdd(output) else { throw StudioError("无法读取剪切音轨") }
+                reader.add(output)
+                reader.timeRange = CMTimeRange(start: CMTime(value: Int64(offset), timescale: 48000),
+                                              duration: CMTime(value: Int64(length), timescale: 48000))
+                guard reader.startReading() else { throw reader.error ?? StudioError("无法开始读取音轨") }
+                var block = [Float](repeating: 0, count: length * 2)
+                while let sample = output.copyNextSampleBuffer() {
+                    try Task.checkCancellation()
+                    guard let data = CMSampleBufferGetDataBuffer(sample) else { throw StudioError("缺少音频数据") }
+                    let at = Int(CMTimeConvertScale(CMSampleBufferGetPresentationTimeStamp(sample), timescale: 48000,
+                                                   method: .default).value) - offset
+                    let count = min(CMBlockBufferGetDataLength(data) / 8, length - at) - max(0, -at)
+                    if count <= 0 { continue }
+                    let status = block.withUnsafeMutableBytes {
+                        CMBlockBufferCopyDataBytes(data, atOffset: max(0, -at) * 8, dataLength: count * 8,
+                                                   destination: $0.baseAddress!.advanced(by: max(0, at) * 8))
+                    }
+                    guard status == noErr else { throw StudioError("无法解码声音") }
+                }
+                guard reader.status == .completed else { throw reader.error ?? StudioError("读入声音失败") }
+                if plan.reverse {
+                    for i in 0..<(length / 2) {
+                        let j = length - 1 - i
+                        block.swapAt(i * 2, j * 2)
+                        block.swapAt(i * 2 + 1, j * 2 + 1)
+                    }
+                }
+                for i in stride(from: 0, to: length, by: 4096) {
+                    try await lane.reserve()
+                    let n = min(4096, length - i)
+                    let sample = try FilmExport.sampleBuffer(Array(block[i * 2..<(i + n) * 2]), at: sent, format: format)
+                    sent += n
+                    try lane.submitAudio(sample, last: sent == total)
+                }
+            }
+            _ = try await lane.finish()
+        }
     }
 }

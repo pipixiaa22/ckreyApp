@@ -29,14 +29,14 @@ extension View {
 
     // Animate just the incoming presentation. Old inspectors and their editable
     // bindings can go away immediately, even if the user switches again mid-flight.
-    func studioReveal<V: Equatable>(on value: V, x: CGFloat = 0, y: CGFloat = 0, from opacity: Double = 0.35)
+    func studioReveal<V: Equatable & SendableMetatype>(on value: V, x: CGFloat = 0, y: CGFloat = 0, from opacity: Double = 0.35)
         -> some View
     {
         modifier(StudioReveal(value: value, x: x, y: y, opacity: opacity))
     }
 
     // Keep the platform bezel, focus ring, role and keyboard equivalents.
-    func studioButtons<S: PrimitiveButtonStyle>(_ style: S) -> some View {
+    func studioButtons<S: PrimitiveButtonStyle & SendableMetatype>(_ style: S) -> some View {
         buttonStyle(NativeFeedback(base: style))
     }
 
@@ -154,7 +154,7 @@ private struct StudioAnimation<Value: Equatable>: ViewModifier {
     }
 }
 
-private struct StudioReveal<Value: Equatable>: ViewModifier {
+private struct StudioReveal<Value: Equatable & SendableMetatype>: ViewModifier {
     @Environment(\.studioReduceMotion) private var reduced
     let value: Value
     let x, y: CGFloat
@@ -190,7 +190,7 @@ struct PressStyle: ButtonStyle {
     }
 }
 
-private struct NativeFeedback<Base: PrimitiveButtonStyle>: PrimitiveButtonStyle {
+private struct NativeFeedback<Base: PrimitiveButtonStyle & SendableMetatype>: PrimitiveButtonStyle {
     let base: Base
     func makeBody(configuration: Configuration) -> some View {
         FeedbackButton(base: base, configuration: configuration)

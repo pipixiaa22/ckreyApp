@@ -185,7 +185,7 @@ struct TintRow: View {
 }
 
 struct Inspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var tabs: [InspectorTab] {
         if studio.selectedIDs.count > 1 { return [.object, .layers] }
         var tabs: [InspectorTab] = []
@@ -205,11 +205,14 @@ struct Inspector: View {
         return tabs + [.layers]
     }
     var body: some View {
+        #if DEBUG
+            let _ = { if BodyProbe.hit("inspector") { Self._printChanges() } }()
+        #endif
         let options = tabs
         let displayed = options.contains(studio.inspector) ? studio.inspector : (options.first ?? .object)
         let media = studio.current?.kind == .media
         VStack(spacing: 0) {
-            StudioTabs(title: "属性", options: options, selection: Binding(get: { displayed }, set: studio.tab)) { tab in
+            StudioTabs(title: "属性", options: options, selection: Binding(get: { displayed }, set: { studio.tab($0) })) { tab in
                 tab == .object && studio.selectedIDs.count > 1 ? "共同属性" : (tab == .object && media ? "图片" : tab.rawValue)
             }.padding(.horizontal, 16).frame(height: 41)
             Divider()
@@ -253,7 +256,7 @@ struct Inspector: View {
 }
 
 struct MediaInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let e: Element
     var body: some View {
         SectionBox(e.media.video == nil ? "图片" : "视频") {
@@ -329,7 +332,7 @@ private struct MediaThumbnail: View {
 }
 
 struct TransformInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @State private var liveRotation: CGFloat?
     var body: some View {
         if let e = studio.current {
@@ -382,7 +385,7 @@ struct TransformInspector: View {
 }
 
 struct AdjustInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @GestureState private var comparing = false
     @Environment(\.studioReduceMotion) private var reduced
     private func control(
@@ -479,7 +482,7 @@ struct AdjustInspector: View {
 
 struct LayersInspector: View {
     @State private var hoverID: UUID?
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let scroll: ScrollViewProxy
     var body: some View {
         SectionBox("图层") {

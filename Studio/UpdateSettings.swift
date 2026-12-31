@@ -21,7 +21,7 @@ struct UpdateSettings: View {
                 }.disabled(updates.status == .checking)
             }
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic))
+                Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.setAutomatic($0) }))
                     .toggleStyle(.switch).font(.headline)
                 Text("开关立即生效。检查成功后 24 小时内不再自动检查，失败后至少等 1 小时再试。仅在前台查询 GitHub 正式版，不上传作品或自动安装。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

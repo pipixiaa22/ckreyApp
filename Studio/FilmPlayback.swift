@@ -1,6 +1,6 @@
 import AVFoundation
 import AppKit
-import Combine
+import Observation
 
 /// The scheduling loop owns the mixer. Produce small blocks ahead of the
 /// device clock and never hold a PCM buffer for the whole episode.
@@ -39,7 +39,7 @@ private final class FilmAudioGraph: @unchecked Sendable {
 /// One output graph per workbench. A new transport, audition or calibration
 /// range invalidates suspended schedulers before reusing the same node.
 @MainActor final class FilmAudioOutput {
-    private var pending: Task<FilmAudioGraph, Error>?
+    @ObservationIgnored private var pending: Task<FilmAudioGraph, Error>?
     private var graph: FilmAudioGraph?
     private var session = 0
     private var start = 0
@@ -127,31 +127,31 @@ private final class FilmAudioGraph: @unchecked Sendable {
     }
 }
 
-@MainActor final class FilmPlayback: ObservableObject {
-    @Published private(set) var head = 0
-    @Published private(set) var image: CGImage?
+@MainActor @Observable final class FilmPlayback {
+    private(set) var head = 0
+    private(set) var image: CGImage?
     // Hold one display frame while an edit rebuilds timing. The old plan,
     // audio and renderer are still discarded immediately.
     private var imageScene: UUID?
     private(set) var placeholder: (scene: UUID, size: CGSize, image: CGImage)?
-    @Published private(set) var playing = false
-    @Published private(set) var playingTake: UUID?
-    @Published private(set) var playingSample: String?
-    @Published var solo = FilmSolo.all
-    @Published var error: String?
-    @Published var looping = false
+    private(set) var playing = false
+    private(set) var playingTake: UUID?
+    private(set) var playingSample: String?
+    var solo = FilmSolo.all
+    var error: String?
+    var looping = false
     private var plan: FilmPlan?
     private(set) var frames: FilmFrames?
     private var mix: PreviewMix?
-    private var generation = UUID()
-    private var playback: Task<Void, Never>?
-    private var painter: Task<Void, Never>?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var playback: Task<Void, Never>?
+    @ObservationIgnored private var painter: Task<Void, Never>?
     private var requested: Int?
     let audio = FilmAudioOutput()
     private var audition: AVAudioPlayer?
-    private var auditionTask: Task<Void, Never>?
-    private var auditionToken = UUID()
-    var onAdvance: ((Int) -> Void)?
+    @ObservationIgnored private var auditionTask: Task<Void, Never>?
+    @ObservationIgnored private var auditionToken = UUID()
+    @ObservationIgnored var onAdvance: ((Int) -> Void)?
     private var lastShot: Int?
 
     func load(_ plan: FilmPlan, store: AssetStore, at sample: Int) {

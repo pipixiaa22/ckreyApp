@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ReorderSheet: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     let preview: ReorderPreview
     @State private var image: CGImage?
     @State private var error: String?
@@ -51,7 +51,7 @@ struct ReorderSheet: View {
 }
 
 struct LayerTools: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         let group = studio.selectedGroup
         let locked = studio.selectionLocked
@@ -94,7 +94,7 @@ struct LayerTools: View {
 }
 
 struct LayerSelectionInfo: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject private var fonts = FontCatalog.shared
 
     private func common<T: Equatable>(_ values: [T]) -> T? {

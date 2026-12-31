@@ -9,6 +9,12 @@ actor MovieDecoder {
     private let info: MovieInfo
     private let asset: AVURLAsset
     private let generator: AVAssetImageGenerator
+    private lazy var relaxed: AVAssetImageGenerator = {
+        let g = info.generator()
+        g.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 60000)
+        g.requestedTimeToleranceAfter = g.requestedTimeToleranceBefore
+        return g
+    }()
     private var track: AVAssetTrack?
     private var reader: AVAssetReader?
     private var stream: AVAssetReaderTrackOutput?
@@ -59,16 +65,19 @@ actor MovieDecoder {
             }
         }
         let at = info.sampleTime(n)
-        do { return try await generator.image(at: at).image } catch {
+        // A later seek may enter this actor while the previous request is
+        // suspended. Never change another request's tolerance across an await.
+        do { return try await generated(at, wide: false) } catch {
             try Task.checkCancellation()
-            let tolerance = generator.requestedTimeToleranceBefore
-            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 60000)
-            generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
-            defer {
-                generator.requestedTimeToleranceBefore = tolerance
-                generator.requestedTimeToleranceAfter = tolerance
+            return try await generated(at, wide: true)
+        }
+    }
+    private func generated(_ at: CMTime, wide: Bool) async throws -> CGImage {
+        try await withCheckedThrowingContinuation { reply in
+            (wide ? relaxed : generator).generateCGImageAsynchronously(for: at) { image, _, error in
+                if let image { reply.resume(returning: image) }
+                else { reply.resume(throwing: error ?? StudioError("无法读取指定视频帧")) }
             }
-            return try await generator.image(at: at).image
         }
     }
     private func restart(_ track: AVAssetTrack, at first: Int) throws {

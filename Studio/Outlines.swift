@@ -2,7 +2,10 @@
 import CoreGraphics
 
 enum Outlines {
-    static let authored: [String: CGPath] = {
+    // Freeze the mutable builders before sharing the Core Graphics paths.
+    private struct Frozen: @unchecked Sendable { let paths: [String: CGPath] }
+    static var authored: [String: CGPath] { frozen.paths }
+    private static let frozen: Frozen = {
         var shapes = [String: CGPath]()
         do {
             let p = CGMutablePath()
@@ -129,6 +132,6 @@ enum Outlines {
             p.closeSubpath()
             shapes["wobble"] = p
         }
-        return shapes
+        return Frozen(paths: shapes.mapValues { $0.copy() ?? $0 })
     }()
 }

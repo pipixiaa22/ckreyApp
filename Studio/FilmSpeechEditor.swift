@@ -70,7 +70,7 @@ struct SpeechEditor: NSViewRepresentable {
     let text: String
     let focused: () -> Void
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var owner: SpeechEditor
         var updating = false
         let undo = UndoManager()

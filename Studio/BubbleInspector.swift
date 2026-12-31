@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct ShapeInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         let item = studio.current
         BubbleShapePicker(studio: studio)
@@ -133,7 +133,7 @@ struct ShapeGlyph: View {
 }
 
 struct MemeFields: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         let pageID = studio.currentPage.id
         let owner = studio.project?.id
@@ -156,7 +156,7 @@ struct MemeFields: View {
 }
 
 struct TypeInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     @ObservedObject private var fonts = FontCatalog.shared
     private static let alignments = [
         1: ("text.alignleft", "左对齐"), 132: ("text.aligncenter", "居中"),
@@ -280,7 +280,7 @@ struct TypeInspector: View {
 }
 
 struct EffectsInspector: View {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     var body: some View {
         if let e = studio.current {
             switch e.kind {
@@ -386,7 +386,7 @@ struct EffectsInspector: View {
 }
 
 private struct CurveInspector: View {
-    @ObservedObject var studio: Studio
+    @Bindable var studio: Studio
     let balloon: Balloon
     var body: some View {
         let index = studio.activeTail.bounded(0, max(0, balloon.tail_count - 1))

@@ -199,7 +199,7 @@ final class TextLayoutCache: @unchecked Sendable {
     func invalidate() {
         lock.withLock { epoch &+= 1 }
         cache.removeAllObjects()
-        Lettering.cache.removeAllObjects()
+        Lettering.clearCache()
     }
     func resolve(_ request: LayoutRequest) -> LayoutResult {
         let key = Key(request)

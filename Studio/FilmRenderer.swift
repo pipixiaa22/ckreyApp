@@ -1,4 +1,5 @@
 import CoreGraphics
+import os
 import CoreText
 import CoreVideo
 import Foundation
@@ -107,7 +108,29 @@ struct FilmInk: Equatable {
     }
 }
 
-private final class FilmPagePainter {
+/// A finished page can pass from a prefetch task to the active cursor.
+/// Lock only synchronous surface accesses, never decoding or GPU waits.
+private final class FilmPagePainter: Sendable {
+    let shot: FilmPlan.Shot
+    private let drawing: OSAllocatedUnfairLock<FilmPageDrawing>
+
+    init(shot: FilmPlan.Shot, renderer: Renderer, size: CGSize, space: CGColorSpace) throws {
+        self.shot = shot
+        drawing = try OSAllocatedUnfairLock(uncheckedState:
+            FilmPageDrawing(shot: shot, renderer: renderer, size: size, space: space))
+    }
+    var cost: Int { drawing.withLockUnchecked { $0.cost } }
+    var hasComposite: Bool { drawing.withLockUnchecked { $0.hasComposite } }
+    func discardComposite() { drawing.withLockUnchecked { $0.discardComposite() } }
+    func image(at time: Int) throws -> CGImage {
+        try drawing.withLockUnchecked { try $0.image(at: time) }
+    }
+    func sharedSurface(at time: Int, metal: FilmMetal) throws -> FilmMetal.Surface {
+        try drawing.withLockUnchecked { try $0.sharedSurface(at: time, metal: metal) }
+    }
+}
+
+private final class FilmPageDrawing {
     enum Band {
         case raster(CGImage)
         case layers(Range<Int>)
@@ -457,7 +480,7 @@ final class FilmRenderMetrics: @unchecked Sendable {
 
 /// Confined to one sequential render loop. The next shot is prepared off
 /// thread while the last part of the current page is on screen.
-final class FilmFrames {
+actor FilmFrames {
     // Convert the source once, as it enters each static band. In particular
     // avoid a full sRGB -> BT.709 conversion on every small text change.
     static let videoSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? Raster.rgb
@@ -474,7 +497,7 @@ final class FilmFrames {
     let preview: Bool
     let metrics = FilmRenderMetrics()
     private let cache: FilmPreviewCache?
-    var previewUsage: (count: Int, bytes: Int) { cache?.usage ?? (0, 0) }
+    nonisolated var previewUsage: (count: Int, bytes: Int) { cache?.usage ?? (0, 0) }
     private var current: (Int, FilmPagePainter)?
     private var ahead: (Int, Task<FilmPagePainter, Error>)?
     init(plan: FilmPlan, store: AssetStore, preview: Bool, space: CGColorSpace = Raster.rgb) {
@@ -622,7 +645,7 @@ final class FilmFrames {
         return Inputs(page: painter, time: shot.end - 1, next: next, amount: amount)
     }
 
-    func pixelBuffer(at sample: Int, metal: FilmMetal, pool: CVPixelBufferPool) async throws -> CVPixelBuffer? {
+    nonisolated func pixelBuffer(at sample: Int, metal: FilmMetal, pool: CVPixelBufferPool) async throws -> CVPixelBuffer? {
         let input = try await inputs(at: sample)
         let start = ProcessInfo.processInfo.systemUptime
         defer { metrics.add(\.composition, since: start) }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct CanvasHost: NSViewRepresentable {
-    @ObservedObject var studio: Studio
+    let studio: Studio
     func makeNSView(context: Context) -> StudioCanvas {
         let view = StudioCanvas(studio)
         studio.canvas = view
