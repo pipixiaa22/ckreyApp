@@ -336,7 +336,7 @@ struct TransformInspector: View {
                         get: { liveRotation ?? angle.wrappedValue },
                         set: { value in
                             angle.wrappedValue = value
-                            if studio.previewingBubble { liveRotation = value }
+                            if studio.previewingInteraction { liveRotation = value }
                         }), -180...180, unit: "°") { active in
                             studio.sliding(active)
                             if !active { liveRotation = nil }

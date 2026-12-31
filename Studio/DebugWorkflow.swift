@@ -113,12 +113,12 @@
             let dragPoint = center + CGPoint(x: 45, y: 40)
             canvas.mouseDown(with: mouse(.leftMouseDown, center))
             canvas.mouseDragged(with: mouse(.leftMouseDragged, dragPoint))
-            try require(studio.previewingBubble && studio.doc != pageFive && studio.revision == beforeRevision
+            try require(studio.previewingInteraction && studio.doc != pageFive && studio.revision == beforeRevision
                         && studio.currentPage.artwork == pageFive, "移动只更新手势草稿")
-            try require(canvas.subviews.contains { $0 is BubblePreview }, "气泡独立合成")
+            try require(canvas.subviews.contains { $0 is InteractiveLayerPreview }, "气泡独立合成")
             canvas.cancelOperation(nil)
-            try require(studio.doc == pageFive && !studio.previewingBubble && studio.revision == beforeRevision
-                        && !canvas.subviews.contains { $0 is BubblePreview }, "取消移动并清除气泡缓存")
+            try require(studio.doc == pageFive && !studio.previewingInteraction && studio.revision == beforeRevision
+                        && !canvas.subviews.contains { $0 is InteractiveLayerPreview }, "取消移动并清除气泡缓存")
             // The lower-right corner of this fixture overlaps the third tail.
             let handle = canvas.handles(studio.current!)[0]
             guard case .resize = canvas.control(handle) else { throw StudioError("未命中缩放手柄") }
@@ -136,10 +136,10 @@
             studio.sliding(true)
             let angle = studio.field(\.pose.rotation, 0)
             for value in [-2, -4, -6] { angle.wrappedValue = CGFloat(value) }
-            try require(studio.previewingBubble && studio.current?.pose.rotation == -6, "旋转预览")
+            try require(studio.previewingInteraction && studio.current?.pose.rotation == -6, "旋转预览")
             studio.sliding(false)
-            try require(studio.currentPage.artwork == studio.doc && !studio.previewingBubble
-                        && !canvas.subviews.contains { $0 is BubblePreview }, "旋转提交并清除气泡缓存")
+            try require(studio.currentPage.artwork == studio.doc && !studio.previewingInteraction
+                        && !canvas.subviews.contains { $0 is InteractiveLayerPreview }, "旋转提交并清除气泡缓存")
             let rotation = studio.doc
             canvas.setZoom(0.78)
             for i in 0..<3 {

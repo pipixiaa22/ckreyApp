@@ -8,8 +8,9 @@ for option in "$@"; do
     case "$option" in
         --built) built=1 ;;
         --viewport) export MANGA_VIEWPORT_BENCH=1 ;;
+        --layers) export MANGA_LAYER_BENCH=1 ;;
         --reduced) export MANGA_STUDIO_TEST_REDUCED=1 ;;
-        *) echo "Usage: $0 [--built] [--viewport] [--reduced]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--built] [--viewport|--layers] [--reduced]" >&2; exit 2 ;;
     esac
 done
 if [[ $built == 0 ]]; then

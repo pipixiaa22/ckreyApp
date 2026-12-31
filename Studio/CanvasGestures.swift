@@ -139,8 +139,7 @@ extension StudioCanvas {
         var doc = original
         doc.replace(item)
         guard original.permits(doc), doc != studio.doc else { return }
-        if item.kind == .bubble { studio.previewBubble(doc) }
-        else { studio.doc = doc; sync() }
+        studio.previewInteraction(doc)
     }
 
     override func rotate(with event: NSEvent) {
@@ -160,21 +159,28 @@ extension StudioCanvas {
         if event.phase == .ended || event.phase.isEmpty { mouseUp(with: event) }
     }
 
+    func snapPath() -> CGPath {
+        let pixel = 1 / (window?.backingScaleFactor ?? 2)
+        let area = bounds.intersection(artwork)
+        let path = CGMutablePath()
+        guard !area.isEmpty else { return path }
+        for g in snapGuides {
+            let u = (g.vertical ? origin.x : origin.y) + g.coordinate * scale
+            let v = (u / pixel).rounded() * pixel + pixel / 2
+            if g.vertical, v >= area.minX, v <= area.maxX {
+                path.move(to: CGPoint(x: v, y: area.minY))
+                path.addLine(to: CGPoint(x: v, y: area.maxY))
+            } else if !g.vertical, v >= area.minY, v <= area.maxY {
+                path.move(to: CGPoint(x: area.minX, y: v))
+                path.addLine(to: CGPoint(x: area.maxX, y: v))
+            }
+        }
+        return path
+    }
+
     func drawGestureGuides(_ c: CGContext) {
         if !snapGuides.isEmpty {
-            let pixel = 1 / (window?.backingScaleFactor ?? 2)
-            c.saved {
-                c.clip(to: artwork)
-                c.setLineWidth(pixel)
-                c.setStrokeColor(NSColor.systemPink.cgColor)
-                for g in snapGuides {
-                    let u = (g.vertical ? origin.x : origin.y) + g.coordinate * scale
-                    let v = (u / pixel).rounded() * pixel + pixel / 2
-                    c.strokeLineSegments(between: g.vertical
-                        ? [CGPoint(x: v, y: bounds.minY), CGPoint(x: v, y: bounds.maxY)]
-                        : [CGPoint(x: bounds.minX, y: v), CGPoint(x: bounds.maxX, y: v)])
-                }
-            }
+            c.paint(snapPath(), stroke: NSColor.systemPink.cgColor, width: 1 / (window?.backingScaleFactor ?? 2))
         }
         if case .seam(let seam) = drag, let page = studio.doc.page,
             let a = seam.before.first, let b = seam.after.first,

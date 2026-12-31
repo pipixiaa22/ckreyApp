@@ -256,6 +256,8 @@ python3 Tests/startup.py
 
 画布缩放和平移用 `Scripts/bubble-benchmark.sh --viewport` 单独测量。再运行 `Scripts/bubble-benchmark.sh --viewport --reduced --built` 检查减少动态效果。使用调色后的 3840 × 2160 底图与 16 个气泡，每种手势连续 60 步。输出依次为动作、单步中位数、P95、首步、底层重绘次数、底图重建次数、预览快照次数、结束重绘次数、恢复清晰耗时、锚点最大误差、缩放读数发布次数和最终画面是否一致。时间单位为毫秒，误差单位为点。首次运行后可用 `--built` 复用同一构建，改动源码后需重新构建。
 
+图层交互基准运行 `Scripts/bubble-benchmark.sh --layers`。分别测试四层编组、夹层多选、曲线控制点和尾尖各 60 步，并验证松手后的画面、撤销重做、取消及分格滚轮合并。
+
 性能对照另运行 `Scripts/book-benchmark.sh`。可用 `MANGA_BENCH_PHOTOS` 指定至少 31 张不同照片所在目录。首次运行在 `.build/book-benchmark/input` 生成固定样本，后续运行复用。换照片时设置不同的 `MANGA_BENCH_SET`，每组单独保存。指定 `MANGA_BENCH_SCENARIOS=mixed31 MANGA_BENCH_RUNS=1 MANGA_BENCH_CLOSE_LOOPS=4` 可测同一进程多次打开和关闭后的常驻内存。
 
 启动测量需要 Release 构建。测试数据与预览位于 `.build`。

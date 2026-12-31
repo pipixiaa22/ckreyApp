@@ -91,6 +91,7 @@
                     }
                     if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1" {
                         try await bubbleBenchmark(window, studio)
+                        guard await studio.save() else { throw StudioError("基准测试工程保存失败") }
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
                         NSApp.terminate(nil)
                         return
@@ -283,6 +284,10 @@
                     try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
                 } catch {
                     try? Data(String(describing: error).utf8).write(to: root.appendingPathComponent("result.txt"))
+                    if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1" {
+                        print(error)
+                        exit(1)
+                    }
                     // A failing test must not keep a modal test process alive.
                     studio.warning = nil
                     studio.sheet = nil

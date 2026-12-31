@@ -18,7 +18,28 @@ extension CGPath {
 final class BalloonPaths {
     static let shared = BalloonPaths()
     private let cache = NSCache<NSString, CGPath>()
-    init() { cache.countLimit = 400 }
+    private final class Geometry {
+        let tail: BezierTail?
+        init(_ tail: BezierTail?) { self.tail = tail }
+    }
+    private let curves = NSCache<NSString, Geometry>()
+    init() {
+        cache.countLimit = 400
+        curves.countLimit = 128
+    }
+
+    // Geometry depends on local shape only, not the layer's page transform.
+    // A duplicated balloon with identical geometry can share the same entry.
+    func bezier(_ b: Balloon, index: Int, body outline: CGPath? = nil) -> BezierTail? {
+        guard b.tail_shape == "bezier", b.tailVisible, b.tips.indices.contains(index), index < b.tail_count else {
+            return nil
+        }
+        let key = "\(b.style):\(b.rect):\(b.ink_seed):\(b.tail_width):\(index):\(b.tips[index]):\(b.curve(index))" as NSString
+        if let entry = curves.object(forKey: key) { return entry.tail }
+        let tail = BezierTail(b, index: index, body: outline ?? body(b.style, b.rect, seed: b.ink_seed))
+        curves.setObject(Geometry(tail), forKey: key)
+        return tail
+    }
     func outline(_ b: Balloon) -> CGPath {
         let key =
             "\(b.style):\(b.rect):\(b.tail_shape):\(b.tail_count):\(b.tail_width):\(b.tips):\(b.tailCurves ?? []):\(b.ink_seed)"
@@ -30,7 +51,7 @@ final class BalloonPaths {
             for (index, tip) in b.tips.prefix(b.tail_count).enumerated() {
                 let extra: CGPath
                 if b.tail_shape == "bezier" {
-                    guard let curve = BezierTail(b, index: index, body: base) else { continue }
+                    guard let curve = bezier(b, index: index, body: base) else { continue }
                     extra = curve.path
                 } else {
                     extra = tail(b, tip, base)

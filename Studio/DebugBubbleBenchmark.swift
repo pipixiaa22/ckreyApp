@@ -45,7 +45,8 @@
                 CATransaction.flush()
             }
             let viewport = ProcessInfo.processInfo.environment["MANGA_VIEWPORT_BENCH"] == "1"
-            for count in viewport ? [16] : [1, 16] {
+            let layers = ProcessInfo.processInfo.environment["MANGA_LAYER_BENCH"] == "1"
+            for count in viewport || layers ? [16] : [1, 16] {
                 var doc = original
                 let center = CGPoint(x: 1440, y: 810)
                 let target = bubble(1, at: center)
@@ -65,6 +66,10 @@
                 try await Task.sleep(for: .milliseconds(420))
                 display()
                 print("fixture,\(count),\(canvas.bounds.size),\(canvas.scale),\(window.backingScaleFactor)")
+                if layers {
+                    try await layerBenchmark(canvas, window)
+                    return
+                }
                 if viewport {
                     try await viewportBenchmark(canvas, window)
                     return
@@ -112,6 +117,125 @@
                     try await Task.sleep(for: .milliseconds(100))
                 }
             }
+        }
+
+        private static func layerBenchmark(_ canvas: StudioCanvas, _ window: NSWindow) async throws {
+            let studio = canvas.studio
+            let fixture = studio.doc
+            func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: canvas.convert(p, to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            func display() {
+                canvas.sync()
+                window.displayIfNeeded()
+                CATransaction.flush()
+            }
+            func pixels() throws -> Data {
+                guard let layer = canvas.layer else { throw StudioError("缺少画布图层") }
+                let scale = window.backingScaleFactor
+                return try Raster.make(canvas.bounds.size.scaled(scale)) { c in
+                    c.scaleBy(x: scale, y: scale)
+                    layer.render(in: c)
+                }.encoded()
+            }
+            for name in ["group", "interleaved", "curve", "tip"] {
+                var art = fixture
+                let multi = name == "group" || name == "interleaved"
+                let indices = name == "group" ? [4,5,6,7] : [1,5,9,10]
+                let selected = indices.map { art.layers[$0].id }
+                let id = art.layers[5].id
+                if multi {
+                    // Leave enough space for unclamped movement on both axes.
+                    for i in indices { art.layers[i].pose.pos.x -= i == 7 ? 440 : 0 }
+                    if name == "group" { art.groups = [LayerGroup(name: "四层", members: selected)] }
+                } else {
+                    art.layers[5].bubble.setTailShape("bezier")
+                    art.layers[5].bubble.tips = [CGPoint(x: 280, y: 525)]
+                }
+                studio.doc = art
+                studio.selectLayers(multi ? selected : [id], primary: id)
+                try await Task.sleep(for: .milliseconds(260))
+                display()
+                let item = art.layers[5]
+                var start = canvas.screen(item.pose.pos)
+                if !multi {
+                    guard let curve = item.bubble.bezier(at: 0) else { throw StudioError("缺少曲线") }
+                    start = canvas.screen((name == "tip" ? curve.tip : curve.first).applying(item.pose.transform))
+                }
+                let delta = (multi ? CGPoint(x: 285, y: 150) : CGPoint(x: -186, y: 55)) * canvas.scale
+                let revision = studio.revision
+                canvas.mouseDown(with: event(.leftMouseDown, start))
+                let draws = canvas.artworkDraws
+                var durations = [Double]()
+                for i in 1...60 {
+                    let p = start + delta * (CGFloat(i) / 60)
+                    let t = CACurrentMediaTime()
+                    canvas.mouseDragged(with: event(.leftMouseDragged, p))
+                    display()
+                    durations.append((CACurrentMediaTime() - t) * 1000)
+                }
+                let redraws = canvas.artworkDraws - draws
+                if name == "interleaved" {
+                    let preview = canvas.subviews.compactMap { $0 as? InteractiveLayerPreview }.first
+                    guard preview?.order == [1..<2, 2..<5, 5..<6, 6..<9, 9..<11, 11..<16] else {
+                        throw StudioError("夹层遮挡顺序错误")
+                    }
+                }
+                let unchanged = studio.currentPage.artwork == art && studio.revision == revision
+                let draft = studio.doc
+                canvas.mouseUp(with: event(.leftMouseUp, start + delta))
+                display()
+                let finished = try pixels()
+                canvas.cachedBackground = nil
+                canvas.needsDisplay = true
+                canvas.redrawGuides()
+                display()
+                let exact = try finished == pixels()
+                let sorted = durations.sorted(), median = (sorted[29] + sorted[30]) / 2
+                print(String(format: "layers,%@,%.4f,%.4f,%d,%d,%d", name, median, sorted[56], redraws,
+                             unchanged ? 1 : 0, exact ? 1 : 0))
+                guard exact, draft != art, studio.doc == draft else { throw StudioError("图层提交或像素对照失败 · " + name) }
+                fflush(stdout)
+                guard unchanged, redraws == 1, median <= (multi ? 0.4 : 2.5) else {
+                    throw StudioError("图层手势超出预算 · " + name)
+                }
+                studio.undo()
+                guard studio.doc == art else { throw StudioError("图层手势未合并撤销") }
+                studio.undo(true)
+                guard studio.doc == draft else { throw StudioError("图层手势重做失败") }
+                studio.undo()
+                display()
+                canvas.mouseDown(with: event(.leftMouseDown, start))
+                canvas.mouseDragged(with: event(.leftMouseDragged, start + delta))
+                canvas.cancelOperation(nil)
+                display()
+                guard studio.doc == art, !studio.inGesture else { throw StudioError("取消图层手势失败") }
+            }
+            var panels = fixture
+            panels.layers = []
+            var page = Page(manga: true)
+            page.panels[0].image = fixture.base?.ref
+            panels.updatePage(page)
+            studio.doc = panels
+            studio.select(.panel(0), openTab: false)
+            canvas.fit()
+            display()
+            let wheel = ViewportEvent()
+            wheel.point = canvas.convert(canvas.screen(page.panels[0].rect.center), to: nil)
+            wheel.delta = CGPoint(x: 0, y: 1)
+            for _ in 0..<30 { canvas.scrollWheel(with: wheel) }
+            guard studio.scrollingPanel, studio.currentPage.artwork == panels, studio.doc != panels,
+                  canvas.subviews.contains(where: { $0 is PanelPreview }) else { throw StudioError("分格草稿未隔离") }
+            canvas.cancelOperation(nil)
+            guard studio.doc == panels && !studio.inGesture else { throw StudioError("分格取消失败") }
+            for _ in 0..<30 { canvas.scrollWheel(with: wheel) }
+            try await Task.sleep(for: .milliseconds(240))
+            guard studio.doc != panels, !studio.inGesture else { throw StudioError("分格防抖提交失败") }
+            studio.undo()
+            guard studio.doc == panels else { throw StudioError("滚轮缩放未合并为一次撤销") }
+            print("✓ interleaved z-order, panel debounce, cancel and undo")
         }
 
         private static func snapshot(_ canvas: StudioCanvas, _ file: URL) throws {

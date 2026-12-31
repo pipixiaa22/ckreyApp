@@ -170,6 +170,6 @@ struct BezierTail {
 extension Balloon {
     func bezier(at index: Int) -> BezierTail? {
         guard tail_shape == "bezier" else { return nil }
-        return BezierTail(self, index: index, body: BalloonPaths.shared.body(style, rect, seed: ink_seed))
+        return BalloonPaths.shared.bezier(self, index: index)
     }
 }

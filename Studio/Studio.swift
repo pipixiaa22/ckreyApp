@@ -96,20 +96,20 @@ enum Destination: Equatable {
     @Published private(set) var pageIndex = 0
     var currentPage: PublicationPage { publication.pages[pageIndex] }
     var pageCount: Int { publication.pages.count }
-    // During a single-bubble gesture keep the live geometry readable by the
+    // During a continuous edit keep the live geometry readable by the
     // canvas without invalidating every SwiftUI observer of the publication.
-    private var bubbleDraft: Artwork?
-    var previewingBubble: Bool { bubbleDraft != nil }
+    private var interactionDraft: Artwork?
+    var previewingInteraction: Bool { interactionDraft != nil }
     var doc: Artwork {
-        get { bubbleDraft ?? currentPage.artwork }
+        get { interactionDraft ?? currentPage.artwork }
         set {
-            bubbleDraft = nil
+            interactionDraft = nil
             publication.pages[pageIndex].artwork = newValue
         }
     }
-    func previewBubble(_ next: Artwork) {
+    func previewInteraction(_ next: Artwork) {
         guard inGesture else { return }
-        bubbleDraft = next
+        interactionDraft = next
         canvas?.sync()
     }
     private struct PageSession {
@@ -452,16 +452,37 @@ enum Destination: Equatable {
         history.record(.content(currentPage.id, old), action: old.action)
         pruneSessions()
     }
+    private var panelWheel: DispatchWorkItem?
+    var scrollingPanel: Bool { panelWheel != nil }
+    func zoomPanel(_ index: Int, to value: CGFloat) {
+        let target = Selection.panel(index)
+        if selection != target { select(target, openTab: false) }
+        if panelWheel == nil {
+            guard !inGesture else { return }
+            beginGroup("缩放分格图片")
+        }
+        var next = doc
+        next.page?.panels[index].crop[0] = value
+        panelWheel?.cancel()
+        let finish = DispatchWorkItem { [weak self] in self?.endGroup() }
+        panelWheel = finish
+        if next != doc && doc.permits(next) { previewInteraction(next) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: finish)
+    }
+
     func beginGroup(_ name: String) {
+        if scrollingPanel { endGroup() }
         guard group == nil else { return }
         mergeKey = nil
         group = snap(name)
     }
     func endGroup(cancel: Bool = false) {
+        panelWheel?.cancel()
+        panelWheel = nil
         guard let old = group else { return }
         group = nil
-        if let draft = bubbleDraft {
-            bubbleDraft = nil
+        if let draft = interactionDraft {
+            interactionDraft = nil
             if !cancel, draft != currentPage.artwork { doc = draft }
             canvas?.sync()
         }
@@ -483,6 +504,7 @@ enum Destination: Equatable {
     func change(
         _ action: String, merge: String? = nil, permission: ChangePermission = .normal, _ f: (inout Artwork) -> Void
     ) -> Bool {
+        if scrollingPanel { endGroup() }
         let old = snap(action)
         var next = doc
         f(&next)
@@ -523,7 +545,7 @@ enum Destination: Equatable {
             if e == rotated {
                 var next = doc
                 next.replace(e)
-                if doc.permits(next) { previewBubble(next) }
+                if doc.permits(next) { previewInteraction(next) }
                 return
             }
         }
@@ -706,7 +728,9 @@ enum Destination: Equatable {
         if samplingWhite { samplingWhite = false }
         player.stop(clear: true)
         canvas?.finishText()
-        bubbleDraft = nil
+        panelWheel?.cancel()
+        panelWheel = nil
+        interactionDraft = nil
         group = nil
         mergeKey = nil
         history = HistoryCoordinator()

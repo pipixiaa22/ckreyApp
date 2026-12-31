@@ -164,7 +164,7 @@ struct Renderer {
             }
         }
     }
-    private func filtered(_ image: CGImage, ref: AssetRef?, recipe: Adjustments) -> CGImage {
+    func filtered(_ image: CGImage, ref: AssetRef?, recipe: Adjustments) -> CGImage {
         // The canvas already rasterizes the background at its display size.
         // Neutral images can go straight to Quartz without a Core Image pass.
         if recipe == Adjustments() { return image }

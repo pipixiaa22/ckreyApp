@@ -122,6 +122,7 @@ extension StudioCanvas {
     }
     override func mouseDown(with event: NSEvent) {
         finishViewport()
+        if studio.scrollingPanel { studio.endGroup() }
         guard studio.busy == nil else { return }
         if studio.samplingWhite {
             if studio.sampleWhite(at: world(location(event))) { NSCursor.arrow.set() } else { NSSound.beep() }
@@ -251,7 +252,6 @@ extension StudioCanvas {
         let delta = (point - down) * (1 / scale)
         let free = modifiers.contains(.option)
         var d = original
-        var transformingBubble = false
         switch drag {
         case .marquee:
             if (point - down).length >= 3 {
@@ -321,7 +321,6 @@ extension StudioCanvas {
                     item.pose.pos = item.pose.pos + movement
                     item.clamp(to: d.rect)
                     d.replace(item)
-                    transformingBubble = item.kind == .bubble
                 }
                 let actual = (ids.count > 1 ? d.bounds(of: ids) : item.bounds).origin - targets.originalBounds.origin
                 snapGuides = guides.filter { abs($0.vertical ? actual.x - movement.x : actual.y - movement.y) < 0.001 }
@@ -366,21 +365,12 @@ extension StudioCanvas {
             default: item.clamp(to: d.rect)
             }
             d.replace(item)
-            switch drag {
-            case .move, .resize: transformingBubble = item.kind == .bubble
-            default: break
-            }
             if item.kind == .media, let base = d.base, let gap = d.dual?.gap {
                 d.dual?.right?.pose.pos = CGPoint(x: base.bounds.maxX + CGFloat(gap), y: base.bounds.minY)
             }
         }
         if d != studio.doc, original.permits(d) {
-            if transformingBubble {
-                studio.previewBubble(d)
-            } else {
-                studio.doc = d
-                sync()
-            }
+            studio.previewInteraction(d)
         }
     }
     override func mouseUp(with event: NSEvent) {
@@ -426,6 +416,7 @@ extension StudioCanvas {
         sync()
     }
     override func cancelOperation(_ sender: Any?) {
+        if studio.scrollingPanel { studio.endGroup(cancel: true); return }
         if studio.samplingWhite {
             studio.samplingWhite = false
             NSCursor.arrow.set()
@@ -467,8 +458,7 @@ extension StudioCanvas {
             let page = studio.doc.page, let i = page.hit(world(pt)), page.panels[i].image != nil
         {
             let value = (page.panels[i].crop[0] * exp(amount)).bounded(0.1, 5)
-            studio.select(.panel(i), openTab: false)
-            studio.change("缩放分格图片", merge: "wheel-\(i)") { $0.page?.panels[i].crop[0] = value }
+            if value != page.panels[i].crop[0] { studio.zoomPanel(i, to: value) }
         } else if event.hasPreciseScrollingDeltas && !event.modifierFlags.contains(.command) {
             pan(to: shift + CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY), dragging: false)
         } else {
@@ -481,7 +471,7 @@ extension StudioCanvas {
     }
     override func keyDown(with event: NSEvent) {
         guard studio.busy == nil, studio.sheet == nil else { return }
-        if event.keyCode == 53, drag != nil { cancelOperation(nil); return }
+        if event.keyCode == 53, drag != nil || studio.scrollingPanel { cancelOperation(nil); return }
         if event.keyCode == 49, event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty,
             studio.shortcuts.action(for: KeyChord(" ")).map({ $0 == .play }) ?? true {
             if !event.isARepeat && !holdingSpace {
