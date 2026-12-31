@@ -135,7 +135,9 @@ enum FilmBench {
         let count = Int(env["FILM_PAGES"] ?? "") ?? 12
         let runs = Int(env["FILM_RUNS"] ?? "") ?? 1
         let store = try AssetStore(root.appendingPathComponent("assets"))
-        let book = try fixture(count, root, store)
+        let baseBook = try fixture(count, root, store)
+        let book = env["FILM_MOTION"] == "1"
+            ? try MotionFixture.animate(baseBook, store: store, root: root) : baseBook
         let digest = SHA256.hash(data: try book.encoded()).map { String(format: "%02x", $0) }.joined()
         print("fixture \(digest), \(count) distinct 4K pages, \(count * 4) lines, \(count * 5)s")
         if env["FILM_PREPARE"] == "1" { return }
@@ -187,7 +189,11 @@ enum FilmBench {
                 _ = try await frames.image(at: time)
                 _ = try audio.read(at: time, count: FilmClock.frame)
                 let remaining = start + Double(index + 1) / 30 - now()
-                if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) } else { late += 1 }
+                if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+                else {
+                    if late < 12 { print("preview late frame", index, "ms", -remaining * 1000) }
+                    late += 1
+                }
             }
             print("preview missed deadlines \(late) / \(plan.frames)")
             return
@@ -224,5 +230,96 @@ enum FilmBench {
                     stats.closing, base, footprint() - base, stats.hardware ? "hardware" : "software"))
             fflush(stdout)
         }
+    }
+}
+
+extension FilmBench {
+    /// Stable per-frame oracles across two checkouts. Do not include padding
+    /// at the ends of surface rows or encoder container creation timestamps.
+    static func compatibility(_ folder: URL) async throws {
+        let store = try AssetStore(folder.appendingPathComponent("assets"))
+        let sample = URL(fileURLWithPath: "Examples/望潮岬 · 视频工作台.sbe")
+        let original = try Portable.read(sample, into: store).publication
+        guard let draft = original.film else { throw StudioError("样稿没有 v4 剪辑") }
+        try original.encoded().write(to: folder.appendingPathComponent("v4.json"))
+        func digest(_ hash: SHA256.Digest) -> String { hash.map { String(format: "%02x", $0) }.joined() }
+        func hashPlane(_ buffer: CVPixelBuffer) throws -> String {
+            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+                throw StudioError("无法读取帧平面")
+            }
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            var hash = SHA256()
+            for i in 0..<2 {
+                guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, i) else { throw StudioError("缺失帧平面") }
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, i)
+                for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, i) {
+                    hash.update(bufferPointer: UnsafeRawBufferPointer(start: base.advanced(by: y * stride),
+                                                                      count: CVPixelBufferGetWidth(buffer)))
+                }
+            }
+            return digest(hash.finalize())
+        }
+        var log = [String]()
+        for preview in [true, false] {
+            let plan = try FilmPlan(book: original, draft: draft, store: store, edge: preview ? 1280 : 1920)
+            let frames = FilmFrames(plan: plan, store: store, preview: preview, space: FilmFrames.videoSpace)
+            for i in 0..<plan.frames {
+                let image = try await frames.image(at: i * FilmClock.frame)
+                let value = try autoreleasepool {
+                    guard let data = image.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else {
+                        throw StudioError("缺少预览数据")
+                    }
+                    var hash = SHA256()
+                    for row in 0..<image.height {
+                        hash.update(bufferPointer: UnsafeRawBufferPointer(start: ptr + row * image.bytesPerRow,
+                                                                          count: image.width * 4))
+                    }
+                    return digest(hash.finalize())
+                }
+                log.append("\(preview ? "preview" : "export") \(i) \(value)")
+            }
+            if preview { continue }
+            let mix = FilmMixer(plan, store: store)
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: Int(plan.size.width), kCVPixelBufferHeightKey as String: Int(plan.size.height),
+                kCVPixelBufferMetalCompatibilityKey as String: true, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+            var raw: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &raw) == kCVReturnSuccess,
+                  let pool = raw, let metal = FilmMetal() else { throw StudioError("无法创建 Metal 对照") }
+            let gpu = FilmFrames(plan: plan, store: store, preview: false, space: FilmFrames.videoSpace)
+            var previous: CVPixelBuffer?
+            for i in 0..<plan.frames {
+                let time = i * FilmClock.frame
+                let value = try await gpu.pixelBuffer(at: time, metal: metal, pool: pool)
+                previous = value ?? previous
+                guard let previous else { throw StudioError("缺少第一帧") }
+                log.append("metal \(i) \(try hashPlane(previous))")
+                let samples = try mix.read(at: time, count: FilmClock.frame)
+                let hash = samples.withUnsafeBytes { SHA256.hash(data: Data($0)) }
+                log.append("pcm \(i) \(digest(hash))")
+            }
+            let url = folder.appendingPathComponent("legacy.mp4")
+            try await FilmExport.write(plan, store: store, to: url)
+            let asset = AVURLAsset(url: url)
+            let reader = try AVAssetReader(asset: asset)
+            let video = try await asset.loadTracks(withMediaType: .video)[0]
+            let output = AVAssetReaderTrackOutput(track: video, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+            reader.add(output)
+            guard reader.startReading() else { throw StudioError("无法读取旧样稿成片") }
+            for i in 0..<plan.frames {
+                try autoreleasepool {
+                    guard let sample = output.copyNextSampleBuffer(), let buffer = sample.imageBuffer,
+                          abs(sample.presentationTimeStamp.seconds - Double(i) / 30) < 0.0001 else {
+                        throw StudioError("旧样稿成片帧序不符")
+                    }
+                    log.append("decoded \(i) \(try hashPlane(buffer))")
+                }
+            }
+            try check(output.copyNextSampleBuffer() == nil && reader.status == .completed)
+            print("v4 sample", plan.frames, "frames", plan.duration, "samples")
+        }
+        try Data(log.joined(separator: "\n").utf8).write(to: folder.appendingPathComponent("frames.txt"))
     }
 }

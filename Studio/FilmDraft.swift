@@ -178,6 +178,8 @@ struct FilmCue: Codable, Identifiable, Equatable {
     var role: UUID?
     var voice: FilmVoice?
     var display = FilmDisplay.letters
+    var entrance: FilmEntrance?
+    var karaoke: FilmKaraoke?
     var silent = false
     var silentDuration: Int?
     var gap: Int?
@@ -258,6 +260,7 @@ struct FilmScene: Codable, Equatable, Identifiable {
     var panY = 0.0
     var stillTime: Int?
     var ordered = false
+    var camera: FilmCamera?
 
     init(_ page: PublicationPage) {
         self.page = page.id
@@ -302,7 +305,7 @@ struct FilmScene: Codable, Equatable, Identifiable {
     var valid: Bool {
         let spans = [lead, tail, emptyDuration, transitionLength, stillTime ?? 0]
         return spans.allSatisfy { (0...FilmClock.limit).contains($0) } && emptyDuration >= FilmClock.frame
-            && (-1...1).contains(panX) && (-1...1).contains(panY)
+            && camera?.valid != false && (-1...1).contains(panX) && (-1...1).contains(panY)
             && cues.allSatisfy(\.valid) && Set(cues.compactMap(\.target)).count == cues.compactMap(\.target).count
     }
 }
@@ -312,6 +315,7 @@ struct FilmDraft: Codable, Equatable, Identifiable {
     var scenes: [FilmScene]
     var roles: [FilmRole] = []
     var music: FilmMusic?
+    var effects: [FilmEffect]?
     var inbox: [FilmSource] = []
     var ratio = FilmRatio.portrait
     var boxFade = 9600
@@ -323,6 +327,7 @@ struct FilmDraft: Codable, Equatable, Identifiable {
     var refs: Set<AssetRef> {
         var result = Set(inbox.map(\.ref))
         if let music { result.insert(music.clip.source.ref) }
+        for effect in effects ?? [] { result.insert(effect.clip.source.ref) }
         for cue in cues { for take in cue.takes { result.formUnion(take.refs) } }
         return result
     }
@@ -358,11 +363,15 @@ struct FilmDraft: Codable, Equatable, Identifiable {
     func validate() throws {
         let roleIDs = Set(roles.map(\.id))
         let lines = cues
-        guard !scenes.isEmpty, scenes.count <= 4096, lines.count <= 50_000,
+        let lineIDs = Set(lines.map(\.id))
+        let effects = self.effects ?? []
+        guard effects.count <= 4096, Set(effects.map(\.id)).count == effects.count,
+            effects.allSatisfy({ $0.valid && ($0.cue.map(lineIDs.contains) ?? true) }),
+            !scenes.isEmpty, scenes.count <= 4096, lines.count <= 50_000,
             (0...480_000).contains(boxFade), (1_000_000...64_000_000).contains(bitrate),
             [1280, 1920, 3840].contains(outputEdge ?? 1920),
             Set(scenes.map(\.id)).count == scenes.count, Set(scenes.map(\.page)).count == scenes.count,
-            Set(lines.map(\.id)).count == lines.count, roleIDs.count == roles.count,
+            lineIDs.count == lines.count, roleIDs.count == roles.count,
             roles.allSatisfy({ !$0.name.isEmpty && $0.voice?.valid != false }),
             lines.allSatisfy({ $0.role == nil || roleIDs.contains($0.role!) }),
             scenes.allSatisfy(\.valid), inbox.allSatisfy(\.valid), music?.valid != false
@@ -386,6 +395,9 @@ extension Publication {
             film.scenes = [scene]
             film.roles.removeAll { role in !scene.cues.contains { $0.role == role.id } }
             film.music = nil
+            let cueIDs = Set(scene.cues.map(\.id))
+            let retained = film.effects?.filter { $0.cue.map(cueIDs.contains) == true } ?? []
+            film.effects = retained.isEmpty ? nil : retained
             film.inbox = []
             copy.film = film
         }

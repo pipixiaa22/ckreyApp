@@ -35,6 +35,7 @@ struct FilmView: View {
                 case .pages: FilmPagePicker(work: work, studio: studio)
                 case .scene: FilmSceneSheet(work: work)
                 case .music: FilmMusicSheet(work: work)
+                case .effects: FilmEffectsSheet(work: work)
                 case .roles: FilmRolesSheet(work: work)
                 case .speech: FilmSpeechStudio(work: work)
                 case .generate:
@@ -244,7 +245,11 @@ struct FilmStage: View {
                         if !player.playing && (showNumbers || work.ordering != nil || work.assigningRole != nil) {
                             ForEach(Array(work.scene.cues.enumerated()), id: \.element.id) { i, line in
                                 if let target = line.target, let entry = target.lookup(page.artwork), !entry.hidden {
-                                    let rect = work.scene.map(entry.box, art: page.artwork, size: size)
+                                    let usingReference = (work.ordering != nil || work.assigningRole != nil) && reference != nil
+                                    let motion = usingReference ? nil : work.shot?.motion
+                                    let rect = motion?.projection(at: player.head / FilmClock.frame * FilmClock.frame, size: size)
+                                        .map(entry.box, from: page.artwork.rect)
+                                        ?? work.scene.map(entry.box, art: page.artwork, size: size)
                                     if rect.intersects(CGRect(origin: .zero, size: size)) {
                                         stageControl(line, index: i, rect: rect, size: size)
                                     }
@@ -425,6 +430,9 @@ private struct FilmTransport: View {
             } label: {
                 Label("配乐", systemImage: "music.note")
             }
+            Button { work.panel = .effects } label: {
+                Label("音效", systemImage: "waveform")
+            }.help("添加音效，设置裁剪、音量和对白锚点")
             Button {
                 work.showTimeline.toggle()
             } label: {

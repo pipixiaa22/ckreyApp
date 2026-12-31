@@ -8,7 +8,7 @@ extension FilmWorkspace {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = AssetRef.audioExtensions.compactMap { UTType(filenameExtension: $0) }
         switch target {
-        case .role, .cue: panel.allowsMultipleSelection = true
+        case .role, .cue, .effect: panel.allowsMultipleSelection = true
         default: panel.allowsMultipleSelection = false
         }
         panel.prompt = "导入"
@@ -48,6 +48,14 @@ extension FilmWorkspace {
         guard let first = recordings.first else { return }
         modeHint = false
         switch target {
+        case .effect:
+            let at = player.head
+            let items = recordings.map { FilmEffect(clip: FilmClip($0), offset: at) }
+            edit("添加音效") { $0.effects = ($0.effects ?? []) + items }
+            effectID = items.first?.id
+            showTimeline = true
+            showEffects = true
+            panel = .effects
         case .music:
             edit("添加配乐") { $0.music = FilmMusic(clip: FilmClip(first)) }
             showTimeline = true

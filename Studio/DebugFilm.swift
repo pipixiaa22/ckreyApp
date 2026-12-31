@@ -64,6 +64,25 @@
                 BodyProbe.report("zoom")
                 try require(["library", "catalog", "inspector"].allSatisfy { BodyProbe.counts[$0] == nil }, "缩放或提示引发无关重算")
             }
+            let motion = ProcessInfo.processInfo.environment["MANGA_MOTION"] == "1"
+            if motion {
+                studio.goToPage(7)
+                try await wait { !studio.loadingPage }
+                try require(studio.change("四格样稿") { art in
+                    var page = Page(manga: true)
+                    page.layout.panel_count = 4
+                    page.seed = 421
+                    page.rebuild()
+                    for i in page.panels.indices { page.panels[i].image = art.base?.media.image }
+                    art.base = nil
+                    art.updatePage(page)
+                    for i in art.layers.indices {
+                        art.layers[i].pose.pos = page.panels[i % page.panels.count].rect.center
+                    }
+                }, "生成临时分格")
+                try await wait { !studio.loadingPage }
+                try require(await studio.save(), "保存分格测试稿")
+            }
             let original = studio.publication
             let pages = try ExportPlan.parse("8,2,5", in: original)
             studio.startFilm(ids: pages)
@@ -71,6 +90,63 @@
             try await wait { work.player.image != nil }
             try require(studio.publication == original && !studio.dirty, "打开预览意外更改漫画")
             try require(work.plan?.shots.map(\.number) == [8, 2, 5], "选页顺序")
+            if motion {
+                guard let first = work.scene.cues.first else { throw StudioError("缺少运镜测试对白") }
+                work.panel = .scene
+                try await wait { window.attachedSheet != nil }
+                try await capture("motion-scene")
+                guard let sheet = window.attachedSheet else { throw StudioError("没有镜头选项") }
+                try await pointer(sheet, from: CGPoint(x: 537, y: sheet.frame.height - 70))
+                try await capture("motion-camera")
+                try await pointer(sheet, from: CGPoint(x: 433, y: sheet.frame.height - 111))
+                try await capture("motion-pan")
+                guard case .kenBurns = work.scene.camera else { throw StudioError("未切换推拉摇移") }
+                try await pointer(sheet, from: CGPoint(x: 560, y: sheet.frame.height - 111))
+                try await capture("motion-tour")
+                try require(work.scene.camera == .panelTour, "按分格运镜")
+                work.panel = nil
+                try await wait { window.attachedSheet == nil && work.shot?.motion != nil }
+                work.editCue(first.id, "弹入和逐字高亮") {
+                    $0.entrance = .pop
+                    $0.karaoke = .coral
+                    $0.silent = true
+                }
+                let sound = root.appendingPathComponent("局部音效.wav")
+                try blankRecording(sound)
+                let source = try FilmAudio.ingest(sound, into: work.store)
+                try await wait { work.plan != nil }
+                work.player.seek(4800)
+                work.route([source, source], target: .effect)
+                try await wait { window.attachedSheet != nil && work.plan?.effects.count == 2 }
+                try await capture("motion-effects")
+                work.panel = nil
+                try await wait { window.attachedSheet == nil }
+                let unchanged = work.draft
+                work.edit("音效锚点") { value in
+                    value.effects?[1].cue = first.id
+                    value.effects?[1].offset = 9600
+                }
+                let anchored = work.draft
+                studio.undo()
+                work.sync()
+                try require(work.draft == unchanged, "音效锚点一次撤销")
+                studio.undo(true)
+                work.sync()
+                try require(work.draft == anchored, "音效锚点一次重做")
+                try await wait { work.plan?.effects.count == 2 && work.player.image != nil }
+                work.playPage()
+                try await Task.sleep(for: .milliseconds(1100))
+                try require(work.player.head > 24000 && work.player.error == nil, "运镜播放")
+                try await capture("motion-playing")
+                work.player.pause()
+                work.showEffects = false
+                try await capture("motion-folded")
+                try require(await studio.save(), "动效落库")
+                guard let project = studio.project else { throw StudioError("缺少动效项目") }
+                try require(try studio.library.load(project.id).film == anchored, "动效保存重开")
+                print("✓ 运镜切换、弹入高亮、音效波形与折叠、播放和锚点撤销重做")
+                return
+            }
             if BodyProbe.enabled {
                 let url = root.appendingPathComponent("试音.wav")
                 try blankRecording(url)

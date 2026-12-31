@@ -238,6 +238,7 @@ struct FilmPlan {
         let end: Int
         let next: Int
         let lines: [Line]
+        var motion: FilmCameraPath?
         var transitionDuration: Int { next - end }
         var duration: Int { next - start }
     }
@@ -247,6 +248,13 @@ struct FilmPlan {
         let start: Int
         var end: Int { start + clip.length }
     }
+    struct Effect: Identifiable {
+        let id: UUID
+        let start: Int
+        let end: Int
+        let sound: Sound
+    }
+    let effects: [Effect]
     let shots: [Shot]
     let sounds: [Sound]
     let music: FilmMusic?
@@ -258,7 +266,7 @@ struct FilmPlan {
     let notes: [String]
     var frames: Int { FilmClock.frameIndex(duration) }
     var encodedLength: Int { frames * FilmClock.frame }
-    var hasSound: Bool { !sounds.isEmpty || music != nil }
+    var hasSound: Bool { !sounds.isEmpty || !effects.isEmpty || music != nil }
     var estimatedBytes: Int64 { Int64((Double(bitrate) + (hasSound ? 192000 : 0)) * FilmClock.seconds(duration) / 8) }
 
     func shotIndex(at sample: Int) -> Int {
@@ -340,7 +348,7 @@ struct FilmPlan {
                             notes.append("\(prefix)旧版自定义断行与原文不一致，将按整句显示。")
                         }
                     }
-                    if !CGRect(origin: .zero, size: output).contains(
+                    if (scene.camera ?? .static) == .static, !CGRect(origin: .zero, size: output).contains(
                         scene.map(value.box, art: page.artwork, size: output))
                     {
                         notes.append("\(prefix)超出取景范围。")
@@ -389,9 +397,47 @@ struct FilmPlan {
                 cursor += transition
             }
             guard cursor <= FilmClock.limit else { throw StudioError("时间线过长，请减少页面或停顿。") }
-            shots.append(
-                Shot(scene: scene, page: page, number: number, start: first, end: end, next: cursor, lines: lines))
+            var shot = Shot(scene: scene, page: page, number: number, start: first, end: end, next: cursor, lines: lines)
+            shot.motion = FilmCameraPath(shot)
+            if scene.camera == .panelTour && shot.motion == nil {
+                notes.append("第 \(number) 页没有可用分格，已使用静态取景。")
+            }
+            if shot.motion != nil {
+                for (i, line) in lines.enumerated() {
+                    guard let box = line.cue.target?.lookup(page.artwork)?.box else { continue }
+                    let bounds = CGRect(origin: .zero, size: output).padded(0.5)
+                    if [line.start, line.end - 1].contains(where: { !bounds.contains(shot.map(box, at: $0, size: output)) }) {
+                        notes.append("第 \(number) 页第 \(i + 1) 句运镜时可能超出取景范围。")
+                    }
+                }
+            }
+            shots.append(shot)
         }
+        var scheduled = [Effect]()
+        if let effects = draft.effects, !effects.isEmpty {
+            let starts = Dictionary(uniqueKeysWithValues: shots.flatMap(\.lines).map { ($0.cue.id, $0.start) })
+            for effect in effects {
+                var start = effect.offset
+                if let anchor = effect.cue {
+                    guard let at = starts[anchor] else {
+                        notes.append("音效「\(effect.clip.source.name)」绑定的对白未启用，已跳过。")
+                        continue
+                    }
+                    start += at
+                }
+                let stop = min(cursor, start + effect.clip.length)
+                guard stop > max(0, start) else {
+                    notes.append("音效「\(effect.clip.source.name)」在成片范围外，已跳过。")
+                    continue
+                }
+                var clip = effect.clip
+                if start < 0 { clip.lower -= start; start = 0 }
+                clip.upper = clip.lower + stop - start
+                scheduled.append(Effect(id: effect.id, start: start, end: stop,
+                    sound: Sound(clip: clip, gain: effect.gain, start: start)))
+            }
+        }
+        effects = scheduled.sorted { $0.start < $1.start }
         self.shots = shots
         self.sounds = sounds
         self.notes = notes

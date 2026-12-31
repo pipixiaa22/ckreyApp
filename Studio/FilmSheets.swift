@@ -50,6 +50,7 @@ struct FilmPagePicker: View {
 
 struct FilmSceneSheet: View {
     let work: FilmWorkspace
+    @State private var cameraTab = false
     @State private var still = 0.0
     @State private var stillMax = 30.0
     var body: some View {
@@ -73,59 +74,70 @@ struct FilmSceneSheet: View {
             HStack(alignment: .top, spacing: 20) {
                 FilmSheetPreview(player: work.player).frame(width: 192, height: 285)
                 VStack(alignment: .leading, spacing: 14) {
-                    Picker(
-                        "取景",
-                        selection: Binding(
-                            get: { work.scene.fill },
-                            set: { fill in
-                                work.editScene("填满画面") { $0.fill = fill }
-                            })
-                    ) {
-                        Text("完整画面").tag(false)
-                        Text("裁切填满").tag(true)
-                    }.pickerStyle(.segmented)
-                    if scene.fill {
-                        FilmSlider("水平取景", initial: scene.panX * 100, range: -100...100, unit: "%") { value in
-                            work.editScene("水平取景") { $0.panX = value / 100 }
-                        }
-                        FilmSlider("垂直取景", initial: scene.panY * 100, range: -100...100, unit: "%") { value in
-                            work.editScene("垂直取景") { $0.panY = value / 100 }
-                        }
+                    StudioTabs(title: "镜头设置", options: [false, true], selection: $cameraTab) {
+                        $0 ? "运镜" : "时长与转场"
                     }
-                    if scene.cues.isEmpty {
-                        FilmSlider("停留", initial: FilmClock.seconds(scene.emptyDuration), range: 0.1...30) { v in
-                            work.editScene("调整停留") { $0.emptyDuration = FilmClock.samples(v) }
-                        }
+                    if cameraTab {
+                        FilmCameraControls(work: work)
                     } else {
-                        FilmSlider("页首原画", initial: FilmClock.seconds(scene.lead), range: 0...10) { v in
-                            work.editScene("页首原画") { $0.lead = FilmClock.samples(v) }
-                        }
-                        FilmSlider("页尾停留", initial: FilmClock.seconds(scene.tail), range: 0...10) { v in
-                            work.editScene("页尾停留") { $0.tail = FilmClock.samples(v) }
-                        }
-                    }
-                    FilmSlider("全片框淡入", initial: FilmClock.seconds(work.draft.boxFade), range: 0...2) { v in
-                        work.edit("气泡淡入") { $0.boxFade = FilmClock.samples(v) }
-                    }
-                    Divider()
-                    Picker(
-                        "转场",
-                        selection: Binding(
-                            get: { scene.transition },
-                            set: { t in
-                                work.editScene("更改转场") { $0.transition = t }
-                            })
-                    ) { ForEach(FilmTransition.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
-                    if scene.transition != .cut {
-                        FilmSlider("转场时长", initial: FilmClock.seconds(scene.transitionLength), range: 0.05...3) { v in
-                            work.editScene("调整转场时长") { $0.transitionLength = FilmClock.samples(v) }
-                        }
-                    }
-                    Button("将此转场用于全部页面") {
-                        work.edit("应用全部转场") { draft in
-                            for i in draft.scenes.indices {
-                                draft.scenes[i].transition = scene.transition
-                                draft.scenes[i].transitionLength = scene.transitionLength
+                        VStack(alignment: .leading, spacing: 14) {
+                            Picker(
+                                "取景",
+                                selection: Binding(
+                                    get: { work.scene.fill },
+                                    set: { fill in
+                                        work.editScene("填满画面") { $0.fill = fill }
+                                    })
+                            ) {
+                                Text("完整画面").tag(false)
+                                Text("裁切填满").tag(true)
+                            }.pickerStyle(.segmented).disabled((scene.camera ?? .static) != .static)
+                            if (scene.camera ?? .static) != .static {
+                                Text("运镜已启用，取景位置由运镜控制。").font(.caption).foregroundStyle(.secondary)
+                            } else if scene.fill {
+                                FilmSlider("水平取景", initial: scene.panX * 100, range: -100...100, unit: "%") { value in
+                                    work.editScene("水平取景") { $0.panX = value / 100 }
+                                }
+                                FilmSlider("垂直取景", initial: scene.panY * 100, range: -100...100, unit: "%") { value in
+                                    work.editScene("垂直取景") { $0.panY = value / 100 }
+                                }
+                            }
+                            if scene.cues.isEmpty {
+                                FilmSlider("停留", initial: FilmClock.seconds(scene.emptyDuration), range: 0.1...30) { v in
+                                    work.editScene("调整停留") { $0.emptyDuration = FilmClock.samples(v) }
+                                }
+                            } else {
+                                FilmSlider("页首原画", initial: FilmClock.seconds(scene.lead), range: 0...10) { v in
+                                    work.editScene("页首原画") { $0.lead = FilmClock.samples(v) }
+                                }
+                                FilmSlider("页尾停留", initial: FilmClock.seconds(scene.tail), range: 0...10) { v in
+                                    work.editScene("页尾停留") { $0.tail = FilmClock.samples(v) }
+                                }
+                            }
+                            FilmSlider("全片框淡入", initial: FilmClock.seconds(work.draft.boxFade), range: 0...2) { v in
+                                work.edit("气泡淡入") { $0.boxFade = FilmClock.samples(v) }
+                            }
+                            Divider()
+                            Picker(
+                                "转场",
+                                selection: Binding(
+                                    get: { scene.transition },
+                                    set: { t in
+                                        work.editScene("更改转场") { $0.transition = t }
+                                    })
+                            ) { ForEach(FilmTransition.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
+                            if scene.transition != .cut {
+                                FilmSlider("转场时长", initial: FilmClock.seconds(scene.transitionLength), range: 0.05...3) { v in
+                                    work.editScene("调整转场时长") { $0.transitionLength = FilmClock.samples(v) }
+                                }
+                            }
+                            Button("将此转场用于全部页面") {
+                                work.edit("应用全部转场") { draft in
+                                    for i in draft.scenes.indices {
+                                        draft.scenes[i].transition = scene.transition
+                                        draft.scenes[i].transitionLength = scene.transitionLength
+                                    }
+                                }
                             }
                         }
                     }

@@ -180,6 +180,7 @@ enum FilmExport {
         }
         var refs = Set(plan.shots.flatMap { $0.page.artwork.visibleRefs })
         refs.formUnion(plan.sounds.map { $0.clip.source.ref })
+        refs.formUnion(plan.effects.map { $0.sound.clip.source.ref })
         if let music = plan.music { refs.insert(music.clip.source.ref) }
         for ref in refs {
             try Task.checkCancellation()
@@ -322,7 +323,8 @@ enum FilmExport {
             guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rawPool) == kCVReturnSuccess,
                   let rawPool, let first = try await frames.pixelBuffer(at: 0, metal: metal, pool: rawPool)
             else { throw FilmHoldEncoder.Unsupported() }
-            let encoder = try FilmHoldEncoder.make(width: width, height: height, bitrate: plan.bitrate, codec: codec, pool: rawPool)
+            let encoder = try FilmHoldEncoder.make(width: width, height: height, bitrate: plan.bitrate,
+                codec: codec, pool: rawPool, moving: plan.shots.contains { $0.motion != nil })
             let sample = try encoder.prepare(first, at: 0, changed: true)()
             video = AVAssetWriterInput(mediaType: .video, outputSettings: nil,
                                        sourceFormatHint: CMSampleBufferGetFormatDescription(sample))

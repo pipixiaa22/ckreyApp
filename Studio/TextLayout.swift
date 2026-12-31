@@ -64,7 +64,7 @@ struct GlyphPlacement {
     let ink: CGRect
     let source: NSRange
 
-    func draw(_ c: CGContext) {
+    func draw(_ c: CGContext, tint: String? = nil) {
         c.saved {
             c.concatenate(transform)
             c.textMatrix = .identity
@@ -74,7 +74,11 @@ struct GlyphPlacement {
                 c.setShadow(offset: .zero, blur: 0, color: nil)
             }
             c.textPosition = .zero
-            CTLineDraw(face, c)
+            if let tint {
+                FilmInk.colored(tint, bounds: ink.applying(transform.inverted()), in: c) { CTLineDraw(face, c) }
+            } else {
+                CTLineDraw(face, c)
+            }
         }
     }
 }
@@ -163,12 +167,13 @@ final class LayoutResult {
             }
             for glyph in line.glyphs {
                 let opacity = reveal?.alpha(glyph.source.location) ?? 1
-                if opacity == 1 { glyph.draw(c) }
+                let tint = reveal?.tint(glyph.source.location)
+                if opacity == 1 { glyph.draw(c, tint: tint) }
                 else if opacity > 0 {
                     c.saved {
                         c.setAlpha(opacity)
                         c.beginTransparencyLayer(auxiliaryInfo: nil)
-                        glyph.draw(c)
+                        glyph.draw(c, tint: tint)
                         c.endTransparencyLayer()
                     }
                 }

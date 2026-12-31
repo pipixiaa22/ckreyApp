@@ -158,10 +158,11 @@ enum Lettering {
                     c.textMatrix = .identity
                     c.textPosition = .zero
                     let row = justify ? CTLineCreateJustifiedLine(line.ct, 1, box.width) : nil
-                    FilmInk.draw(row ?? line.ct, in: c, alpha: opacity?[n])
+                    let outlined = b.text_outline_width > 0 || b.style == "caption" || b.text_halo
+                    FilmInk.draw(row ?? line.ct, in: c, alpha: opacity?[n], colorFace: !outlined)
                     // Core Text centres strokes on the glyph boundary. Paint a
                     // solid face last so thick outlines never cover thin CJK stems.
-                    if b.text_outline_width > 0 || b.style == "caption" || b.text_halo {
+                    if outlined {
                         var front = b
                         front.text_outline_width = 0
                         front.text_halo = false

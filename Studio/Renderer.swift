@@ -80,6 +80,7 @@ struct Renderer {
     var scale: CGFloat = 1
     var filmInk: [Int: FilmInk] = [:]
     var filmOpacity: CGFloat = 1
+    var filmEntrance: FilmInk?
 
     func image(maxEdge: CGFloat? = nil) throws -> CGImage {
         let s = maxEdge.map { min(1, $0 / doc.rect.size.long) } ?? 1
@@ -188,6 +189,7 @@ struct Renderer {
                 if opacity == 0 { continue }
                 c.saved {
                     if opacity < 1 { c.setAlpha(opacity); c.beginTransparencyLayer(auxiliaryInfo: nil) }
+                    filmInk[index]?.position(box, in: c)
                     c.fill(box, color: "#cd000000".ink)
                     Lettering.label(
                         meme[index].uppercased(), in: box, size: box.height * 0.59, color: "#ffffffff", context: c,
@@ -230,6 +232,7 @@ struct Renderer {
                 redact(e, index, c)
                 return
             }
+            if let filmEntrance { filmEntrance.position(e.bounds, in: c) }
             c.concatenate(e.pose.transform)
             if opacity < 1 { c.beginTransparencyLayer(auxiliaryInfo: nil) }
             switch e.content {

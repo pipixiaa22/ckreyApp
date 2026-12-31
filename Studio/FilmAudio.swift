@@ -168,6 +168,7 @@ enum FilmSolo: String, CaseIterable {
     case all = "合听"
     case voice = "对白"
     case music = "配乐"
+    case effects = "音效"
 }
 
 /// Confined to the owning mixer or clip actor. Keep music and voice
@@ -248,6 +249,9 @@ final class FilmMixer {
     private let plan: FilmPlan
     private let readers: FilmReaders
     private let spans: [Range<Int>]
+    // Ends are not sorted when effects overlap. Prefix maxima permit
+    // logarithmic seeking without dropping an earlier, longer sound.
+    private let effectEnds: [Int]
     private(set) var peak: Float = 0
     private(set) var limited = false
     static let attack = 3840, release = 14400
@@ -256,6 +260,8 @@ final class FilmMixer {
     init(_ plan: FilmPlan, store: AssetStore) {
         self.plan = plan
         readers = FilmReaders(store)
+        var latest = 0
+        effectEnds = plan.effects.map { latest = max(latest, $0.end); return latest }
         var combined = [Range<Int>]()
         for sound in plan.sounds where sound.gain > 0 {
             if let last = combined.last, sound.start - last.upperBound <= Self.attack + Self.release {
@@ -284,7 +290,8 @@ final class FilmMixer {
         }
         let end = min(plan.duration, start + count)
         var out = [Float](repeating: 0, count: count * 2)
-        if solo != .music {
+        guard end > start else { return out }
+        if solo == .all || solo == .voice {
             var index = firstIndex(plan.sounds.count) { plan.sounds[$0].end <= start }
             while index < plan.sounds.count {
                 let sound = plan.sounds[index]
@@ -302,7 +309,23 @@ final class FilmMixer {
                 index += 1
             }
         }
-        if let music = plan.music, solo != .voice, end > music.start {
+        if solo == .all || solo == .effects {
+            var index = firstIndex(effectEnds.count) { effectEnds[$0] <= start }
+            while index < plan.effects.count {
+                let effect = plan.effects[index]
+                if effect.start >= end { break }
+                index += 1
+                guard effect.end > start && effect.sound.gain > 0 else { continue }
+                try Task.checkCancellation()
+                let lo = max(start, effect.start), hi = min(end, effect.end)
+                let clip = effect.sound.clip
+                let samples = try readers.reader(clip.source).read(at: clip.lower + lo - effect.start, count: hi - lo)
+                let gain = Float(effect.sound.gain)
+                let offset = 2 * (lo - start)
+                for i in samples.indices { out[offset + i] += samples[i] * gain }
+            }
+        }
+        if let music = plan.music, solo == .all || solo == .music, end > music.start {
             let file = try readers.reader(music.clip.source, music: true)
             let stop = min(plan.duration, music.loop ? plan.duration : music.start + music.clip.length)
             var at = max(start, music.start)
@@ -366,6 +389,7 @@ extension FilmDraft {
             inspected[source.ref] = source.length
         }
         if let music { try verify(music.clip.source) }
+        for effect in effects ?? [] { try verify(effect.clip.source) }
         for source in inbox { try verify(source) }
         for line in cues {
             for take in line.takes {

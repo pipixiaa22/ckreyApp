@@ -224,6 +224,7 @@ struct FilmInspector: View {
             ) {
                 ForEach(FilmDisplay.allCases, id: \.self) { Text($0.rawValue) }
             }.pickerStyle(.segmented)
+            FilmEntranceControls(work: work, cue: cue)
             HStack {
                 Toggle(
                     "无声",

@@ -34,6 +34,14 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
             try await stripBenchmark(root)
             return
         }
+        if CommandLine.arguments.contains("--motion-only") {
+            try await motionChecks(root)
+            return
+        }
+        if CommandLine.arguments.contains("--v4-frames") {
+            try await FilmBench.compatibility(root)
+            return
+        }
         if CommandLine.arguments.contains("--film-benchmark") {
             try await FilmBench.run(root)
             return
@@ -84,6 +92,7 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         try await video(root)
         try await renderedText(root)
         try await filmChecks(root)
+        try await motionChecks(root)
         print("✓ All native checks passed")
     }
     static func pages() throws {

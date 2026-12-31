@@ -18,18 +18,18 @@ final class FilmHoldEncoder {
     private var skipBytes: [UInt8]?
     private static let duration = CMTime(value: 1, timescale: 30)
 
-    static func make(width: Int, height: Int, bitrate: Int, codec: FilmCodec, pool: CVPixelBufferPool) throws -> FilmHoldEncoder {
-        let probe = try FilmHoldEncoder(width: width, height: height, bitrate: bitrate, codec: codec)
+    static func make(width: Int, height: Int, bitrate: Int, codec: FilmCodec, pool: CVPixelBufferPool, moving: Bool) throws -> FilmHoldEncoder {
+        let probe = try FilmHoldEncoder(width: width, height: height, bitrate: bitrate, codec: codec, moving: moving)
         try probe.prime(pool: pool)
         try probe.verifyHold(pool)
-        let output = try FilmHoldEncoder(width: width, height: height, bitrate: bitrate, codec: codec)
+        let output = try FilmHoldEncoder(width: width, height: height, bitrate: bitrate, codec: codec, moving: moving)
         output.format = probe.format
         output.syntax = probe.syntax
         output.skipBytes = probe.skipBytes
         return output
     }
 
-    private init(width: Int, height: Int, bitrate: Int, codec: FilmCodec) throws {
+    private init(width: Int, height: Int, bitrate: Int, codec: FilmCodec, moving: Bool) throws {
         hevc = codec == .hevc
         var raw: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
@@ -51,8 +51,9 @@ final class FilmHoldEncoder {
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
         ]
         // At 4K sparse changes otherwise cause the encoder to undershoot
-        // its bit budget. The finished file is checked against that budget.
-        if max(width, height) >= 3840 && bitrate >= 8_000_000 {
+        // its bit budget. A moving camera changes every pixel. In that case
+        // let VideoToolbox control the rate instead of overriding quality.
+        if !moving, max(width, height) >= 3840 && bitrate >= 8_000_000 {
             properties[kVTCompressionPropertyKey_Quality] = hevc ? 0.95 : 0.90
         }
         if hevc {

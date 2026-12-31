@@ -50,7 +50,7 @@ private struct PlayheadOverlay: View {
         let start = plan.shots[plan.shotIndex(at: head)].start
         if let anchor = bounds[start] {
             GeometryReader { proxy in
-                Rectangle().fill(Color.red).frame(width: 1.5, height: 116)
+                Rectangle().fill(Color.red).frame(width: 1.5, height: proxy.size.height)
                     .offset(x: proxy[anchor].minX + CGFloat(head - start) * zoom / 48000)
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -62,6 +62,11 @@ struct FilmTimeline: View {
     let player: FilmPlayback
     @State private var zoom: CGFloat = 58
     @State private var dragHint: String?
+    private var effectHeight: CGFloat {
+        guard work.draft.effects?.isEmpty == false else { return 0 }
+        return work.showEffects ? 46 : 20
+    }
+    private var height: CGFloat { 116 + effectHeight }
     private func x(_ n: Int) -> CGFloat { CGFloat(n) * zoom / 48000 }
 
     var body: some View {
@@ -87,6 +92,14 @@ struct FilmTimeline: View {
                     Text("画面").frame(height: 30)
                     Text("对白").frame(height: 34)
                     Text("配乐").frame(height: 30)
+                    if effectHeight > 0 {
+                        HStack(spacing: 3) {
+                            Button { work.showEffects.toggle() } label: {
+                                Image(systemName: work.showEffects ? "chevron.down" : "chevron.right")
+                            }.help(work.showEffects ? "折叠音效轨" : "展开音效轨")
+                            Button("音效") { work.panel = .effects }
+                        }.buttonStyle(.plain).frame(height: effectHeight)
+                    }
                 }.frame(width: 72).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Divider()
                 if let plan = work.plan {
@@ -94,11 +107,11 @@ struct FilmTimeline: View {
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 0) {
                                 ForEach(plan.shots, id: \.scene.id) { shot in
-                                    tracks(shot, plan: plan).frame(width: x(shot.duration), height: 116)
+                                    tracks(shot, plan: plan).frame(width: x(shot.duration), height: height)
                                         .anchorPreference(key: TrackBounds.self, value: .bounds) { [shot.start: $0] }
                                         .id(shot.scene.id)
                                 }
-                            }.frame(height: 116)
+                            }.frame(height: height)
                                 .overlayPreferenceValue(TrackBounds.self) { bounds in
                                     PlayheadOverlay(player: player, zoom: zoom, plan: plan, bounds: bounds)
                                 }
@@ -109,7 +122,7 @@ struct FilmTimeline: View {
                 } else {
                     Spacer()
                 }
-            }.frame(height: 124)
+            }.frame(height: height + 8)
         }.background(.bar)
             .overlay(alignment: .top) {
                 if let dragHint { Text(dragHint).font(.callout).padding(6).background(.regularMaterial, in: Capsule()) }
@@ -177,6 +190,7 @@ struct FilmTimeline: View {
                     }
                 }.frame(width: width, height: 34)
                 music(shot, plan: plan).frame(width: width, height: 30)
+                if effectHeight > 0 { effects(shot, plan: plan).frame(width: width, height: effectHeight) }
             }
         }.clipped()
     }
@@ -257,6 +271,34 @@ struct FilmTimeline: View {
         }
         .onTapGesture { work.selectCue(cue.id) }
         .help(cue.text + " · 双击校准或裁剪录音")
+    }
+
+    private func effects(_ shot: FilmPlan.Shot, plan: FilmPlan) -> some View {
+        let active = plan.effects.filter { $0.end > shot.start && $0.start < shot.next }
+        return ZStack(alignment: .topLeading) {
+            Color.secondary.opacity(0.035)
+            ForEach(Array(active.enumerated()), id: \.element.id) { i, effect in
+                let lo = max(shot.start, effect.start)
+                let hi = min(shot.next, effect.end)
+                let source = effect.sound.clip.source
+                let start = effect.sound.clip.lower + lo - effect.start
+                let h: CGFloat = work.showEffects ? 21 : 5
+                Group {
+                    if work.showEffects {
+                        FilmWave(peaks: work.waveforms[source.ref] ?? [], start: Double(start) / Double(source.length),
+                                 end: Double(start + hi - lo) / Double(source.length), tint: .orange)
+                    } else { Color.orange.opacity(0.65) }
+                }
+                .frame(width: max(2, x(hi - lo)), height: h)
+                .background(.orange.opacity(0.20), in: RoundedRectangle(cornerRadius: 3))
+                .contentShape(Rectangle()).onTapGesture {
+                    work.effectID = effect.id
+                    work.panel = .effects
+                }
+                .help(source.name)
+                .offset(x: x(lo - shot.start), y: work.showEffects ? CGFloat(i % 2) * 23 + 1 : 7)
+            }
+        }.clipped()
     }
 
     private func music(_ shot: FilmPlan.Shot, plan: FilmPlan) -> some View {

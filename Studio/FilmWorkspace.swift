@@ -2,13 +2,14 @@ import AppKit
 import Observation
 
 enum FilmPanel: String, Identifiable {
-    case pages, roles, speech, generate, assign, sync, music, scene, export, split, overview
+    case pages, roles, speech, generate, assign, sync, music, effects, scene, export, split, overview
     var id: Self { self }
 }
 enum FilmImport {
     case cue(UUID?)
     case role(UUID)
     case music
+    case effect
     case append(UUID, Int)
     case replace(UUID, Int)
     case split([UUID])
@@ -31,6 +32,8 @@ enum FilmImport {
     var checked = Set<UUID>()
     var panel: FilmPanel?
     var showTimeline = false
+    var effectID: UUID?
+    var showEffects = true
     var ordering: [UUID]?
     var assigningRole: UUID?
     var message = ""
@@ -194,6 +197,19 @@ enum FilmImport {
         do { try operation(&next) } catch {
             problem = error.localizedDescription
             return
+        }
+        // If a user removes an anchor, retain its audio at the previous
+        // movie time. Undo restores the binding and cue together.
+        if var effects = next.effects {
+            let retained = Set(next.cues.map(\.id))
+            let starts = Dictionary(uniqueKeysWithValues: (plan?.shots.flatMap(\.lines) ?? []).map { ($0.cue.id, $0.start) })
+            for i in effects.indices {
+                guard let cue = effects[i].cue, !retained.contains(cue) else { continue }
+                effects[i].cue = nil
+                effects[i].offset = ((starts[cue] ?? 0) + effects[i].offset).bounded(0, FilmClock.limit)
+                message = "已保留被移除对白的音效，改用全片时间。"
+            }
+            next.effects = effects.isEmpty ? nil : effects
         }
         if studio.applyProjectChange(.film(next), name: name) { sync() }
     }
@@ -365,6 +381,7 @@ enum FilmImport {
         guard active, waveWorker == nil else { return }
         var sources = [FilmSource]()
         if let music = draft.music { sources.append(music.clip.source) }
+        sources.append(contentsOf: (draft.effects ?? []).map { $0.clip.source })
         sources += scene.cues.compactMap { $0.active?.clips.first?.source }
         sources += draft.cues.flatMap { $0.active?.clips.map(\.source) ?? [] }
         sources = sources.filter { waveforms[$0.ref] == nil && pendingWaves.insert($0.ref).inserted }
