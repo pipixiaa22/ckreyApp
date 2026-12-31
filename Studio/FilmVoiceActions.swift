@@ -120,95 +120,80 @@ extension FilmWorkspace {
         }
     }
 
-    func requestJobs(ids: Set<UUID> = [], newVersion: Bool = false) {
-        guard service != nil, !voices.isEmpty else {
-            panel = .roles
-            message = "先连接个人账号并指定角色音色。"
-            return
-        }
+    func openSpeech(ids: Set<UUID>? = nil) {
         guard queue == nil else { return }
-        let eligible = lines.filter { ids.isEmpty ? $0.pending : ids.contains($0.id) }
-        let here = Set(scene.cues.map(\.id))
-        let ordered = eligible.filter { here.contains($0.id) } + eligible.filter { !here.contains($0.id) }
-        if ordered.isEmpty {
+        speechSelection = ids ?? (checked.isEmpty ? nil : checked)
+        ordering = nil
+        assigningRole = nil
+        player.stopAudition()
+        panel = .speech
+    }
+
+    /// Single-line shortcut. If anything needs configuring, keep the intended
+    /// selection and open the full editor instead of dropping lines silently.
+    func requestJobs(ids: Set<UUID> = [], newVersion: Bool = false) {
+        guard queue == nil else { return }
+        let targets = Set(lines.filter { !$0.silent && (ids.isEmpty ? $0.pending : ids.contains($0.id)) }.map(\.id))
+        guard !targets.isEmpty else {
             message = "没有需要生成的对白。"
             return
         }
+        guard let catalog = account.catalog, service != nil else {
+            openSpeech(ids: targets)
+            return
+        }
         do {
-            jobs = try ordered.compactMap { cue in
-                guard let voice = draft.voice(cue), let model = models.first(where: { $0.id == voice.model }),
-                    voices.contains(where: { $0.id == voice.id })
-                else { return nil }
-                return try FilmSpeechJob(cue, role: draft.role(cue), voice: voice, limit: model.limit)
-            }
-            guard !jobs.isEmpty else {
-                panel = .roles
-                message = "请为待配音的角色或单句指定可用的音色。"
-                return
-            }
-            message = ordered.count > jobs.count ? "已跳过 \(ordered.count - jobs.count) 句未指定可用音色的对白。" : ""
-            forceNew = newVersion
+            speechBatch = try FilmSpeechBatch(
+                draft: draft, ids: targets, catalog: catalog, numbers: book.pageNumbers, store: store,
+                forceNew: newVersion)
             panel = .generate
-        } catch { problem = error.localizedDescription }
+        } catch { openSpeech(ids: targets) }
     }
 
-    func reusable(_ job: FilmSpeechJob) -> FilmTake? {
-        guard !forceNew else { return nil }
-        for cue in draft.cues {
-            if let version = cue.take, version.requestKey == job.key { return version }
-        }
-        return nil
-    }
-    func startQueue() {
-        guard let service, queue == nil else { return }
-        panel = nil
+    func startQueue(_ review: FilmSpeechBatch? = nil, replaceExisting: Bool = false) {
+        guard let service, let batch = review ?? speechBatch, queue == nil else { return }
+        if panel == .generate { panel = nil }
+        speechBatch = nil
         modeHint = false
-        let pending = jobs
+        message = ""
+        problem = nil
         voiceTaskLabel = "准备配音…"
+        let ids = Set(batch.items.map(\.id))
+        failures = failures.filter { !ids.contains($0.key) }
         queue = Task { [weak self, store] in
             guard let self else { return }
             defer {
                 self.voiceTaskLabel = nil
                 self.queue = nil
             }
-            for (index, job) in pending.enumerated() {
+            var rendered = [UUID: FilmTake]()
+            var applied = 0
+            var candidates = 0
+            for (index, item) in batch.items.enumerated() {
                 if Task.isCancelled { break }
                 self.sync()
-                self.voiceTaskLabel = "配音 \(index + 1) / \(pending.count) · \(job.roleName)"
-                guard let original = self.draft.cues.first(where: { $0.id == job.id }),
-                    self.playable(original), original.reading == job.reading,
-                    original.chosen == job.expectedTake, original.silent == job.silent,
-                    self.draft.voice(original) == job.voice
+                let job = item.job
+                self.voiceTaskLabel = "配音 \(index + 1) / \(batch.items.count) · \(item.location)"
+                guard let at = self.draft.location(job.id),
+                    self.playable(item.original), self.draft.scenes[at.scene].cues[at.cue] == item.original,
+                    self.draft.voice(item.original) == item.voice
                 else {
                     self.failures[job.id] = "发送前台词或音色已变更，已跳过。"
                     continue
                 }
                 do {
-                    let take: FilmTake
-                    if let hit = self.reusable(job) {
-                        take = hit
-                    } else {
-                        take = try await job.render(service, into: store)
-                    }
-                    self.sync()
-                    guard let current = self.draft.cues.first(where: { $0.id == job.id }) else { continue }
-                    let apply =
-                        current == original && self.draft.voice(current) == job.voice && current.take == nil
-                        && self.playable(current) && !Task.isCancelled
-                    self.editCue(job.id, apply ? "生成配音" : "保存候选配音") { line in
-                        if apply {
-                            line.adopt(take)
-                        } else if !line.takes.contains(where: { $0.id == take.id }) {
-                            line.takes.append(take)
+                    switch item.source {
+                    case .cached(let hit): rendered[job.id] = hit
+                    case .duplicate(let id):
+                        guard let hit = rendered[id] else {
+                            throw StudioError("相同台词未完成，本句未重复发送。")
                         }
-                    }
-                    self.failures[job.id] = nil
-                    if pending.count == 1 && !Task.isCancelled {
-                        self.message = apply ? "本句已生成，试听后可继续编辑。" : "新结果已放入候选，请试听后选择。"
-                        if self.active && apply { self.player.audition(take, store: store) }
+                        rendered[job.id] = hit
+                    case .send:
+                        self.account.invalidateUsage()
+                        rendered[job.id] = try await job.render(service, into: store)
                     }
                 } catch is CancellationError {
-                    self.message = "已停止新请求，已提交的请求可能计费。"
                     break
                 } catch {
                     self.failures[job.id] = error.localizedDescription
@@ -218,39 +203,75 @@ extension FilmWorkspace {
                     }
                 }
             }
-            if pending.count > 1 && !Task.isCancelled {
-                self.message = "本次配音队列已结束，仍有 \(self.lines.filter(\.pending).count) 句待处理。"
+            // A batch (including any responses received before cancellation)
+            // is one undo step. Keep later edits and previous recordings intact.
+            self.sync()
+            let items = Dictionary(uniqueKeysWithValues: batch.items.map { ($0.id, $0) })
+            if !rendered.isEmpty {
+                self.edit("应用配音") { draft in
+                    for i in draft.scenes.indices {
+                        for j in draft.scenes[i].cues.indices {
+                            var cue = draft.scenes[i].cues[j]
+                            guard let take = rendered[cue.id], let item = items[cue.id] else { continue }
+                            if cue == item.original && draft.voice(cue) == item.voice && self.playable(cue)
+                                && (cue.take == nil || replaceExisting)
+                            {
+                                cue.adopt(take)
+                                applied += 1
+                            } else if !cue.takes.contains(where: { $0.id == take.id }) {
+                                cue.takes.append(take)
+                                candidates += 1
+                            }
+                            draft.scenes[i].cues[j] = cue
+                        }
+                    }
+                }
+            }
+            let remaining = batch.items.count - applied - candidates
+            var parts = ["已应用 \(applied) 句"]
+            if candidates > 0 { parts.append("已保留 \(candidates) 条候选") }
+            if remaining > 0 { parts.append("\(remaining) 句未应用") }
+            if Task.isCancelled { parts.append("已停止，已提交的请求可能计费") }
+            self.message = parts.joined(separator: " · ")
+            if batch.items.count == 1, applied == 1, self.active, !Task.isCancelled, let take = rendered.values.first {
+                // A pending plan reload resets the player. Start only once it is ready.
+                await self.auditionAfterReload(take)
             }
         }
     }
+
     func stopQueue() {
         queue?.cancel()
         message = "正在停止，已提交的请求可能计费。"
     }
+}
 
-    func connect(_ input: String, remember: Bool) async throws {
-        let key: String
-        if input.isEmpty {
-            guard let stored = try FilmCredential.read() else { throw StudioError("请输入个人密钥，或取消并使用本地录音。") }
-            key = stored
-        } else {
-            key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+extension FilmWorkspace {
+    func exportSpeech(_ take: FilmTake? = nil, number: Int? = nil) {
+        let snapshot = plan
+        guard take != nil || snapshot?.sounds.isEmpty == false else {
+            problem = "当前没有可导出的配音。"
+            return
         }
-        let client = ElevenSpeech(key: key)
-        let voiceList = try await client.voices()
-        let modelList = try await client.models()
-        try Task.checkCancellation()
-        if remember && !input.isEmpty { try FilmCredential.save(key) }
-        voices = voiceList
-        models = modelList
-        service = client
-    }
-    func disconnect() {
-        do {
-            try FilmCredential.delete()
-            service = nil
-            voices = []
-            models = []
-        } catch { problem = error.localizedDescription }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        let title = number.map { "第\($0)页" } ?? (take == nil ? "全片" : "单句")
+        panel.nameFieldStringValue = title + "配音.wav"
+        panel.prompt = "保存配音"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { [weak self, store] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try atomicOutput(url) { file in
+                        if let take {
+                            try FilmAudio.writeWAV(take.clips, from: store, to: file)
+                        } else if let snapshot {
+                            try FilmAudio.writeVoices(snapshot, from: store, to: file)
+                        }
+                    }
+                }.value
+                self?.message = "已导出 " + url.lastPathComponent
+            } catch { self?.problem = error.localizedDescription }
+        }
     }
 }

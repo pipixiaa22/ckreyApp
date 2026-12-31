@@ -106,6 +106,29 @@ enum FilmAudio {
     /// Export a clean, selected region without any original tags, paths or
     /// unselected audio. Only for operations that require a WAV file.
     static func writeWAV(_ clips: [FilmClip], from store: AssetStore, to url: URL) throws {
+        try writeBlocks(to: url, frames: clips.reduce(0) { $0 + $1.length }) { write in
+            for clip in clips {
+                let audio = try FilmAudioReader(store.url(clip.source.ref))
+                for at in stride(from: clip.lower, to: clip.upper, by: 16384) {
+                    try write(audio.read(at: at, count: min(16384, clip.upper - at)))
+                }
+            }
+        }
+    }
+
+    static func writeVoices(_ plan: FilmPlan, from store: AssetStore, to url: URL) throws {
+        let mix = FilmMixer(plan, store: store)
+        try writeBlocks(to: url, frames: plan.encodedLength) { write in
+            for at in stride(from: 0, to: plan.encodedLength, by: 16384) {
+                try write(mix.read(at: at, count: min(16384, plan.encodedLength - at), solo: .voice))
+            }
+        }
+    }
+
+    private static func writeBlocks(to url: URL, frames: Int, produce: (([Float]) throws -> Void) throws -> Void) throws {
+        guard frames > 0 && frames * 4 + 4096 < Int(UInt32.max) else {
+            throw StudioError("WAV 文件须小于 4 GB，请缩短导出范围。")
+        }
         var file: ExtAudioFileRef?
         var pcm = FilmAudioReader.format
         var wave = pcm
@@ -126,18 +149,15 @@ enum FilmAudio {
                 file, kExtAudioFileProperty_ClientDataFormat,
                 UInt32(MemoryLayout.size(ofValue: pcm)), &pcm) == noErr
         else { throw StudioError("录音转换失败。") }
-        for clip in clips {
-            let audio = try FilmAudioReader(store.url(clip.source.ref))
-            for at in stride(from: clip.lower, to: clip.upper, by: 16384) {
-                let count = min(16384, clip.upper - at)
-                var samples = try audio.read(at: at, count: count)
-                try samples.withUnsafeMutableBytes { raw in
-                    let buffer = AudioBuffer(
-                        mNumberChannels: 2, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
-                    var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
-                    guard ExtAudioFileWrite(file, UInt32(count), &list) == noErr else {
-                        throw StudioError("无法写入录音片段。")
-                    }
+        try produce { samples in
+            try Task.checkCancellation()
+            try samples.withUnsafeBytes { raw in
+                let buffer = AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(raw.count),
+                    mData: UnsafeMutableRawPointer(mutating: raw.baseAddress))
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+                guard ExtAudioFileWrite(file, UInt32(samples.count / 2), &list) == noErr else {
+                    throw StudioError("无法写入录音片段。")
                 }
             }
         }

@@ -50,6 +50,8 @@ struct MangaStudioApp: App {
             #if DEBUG
                 if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                     preferences = UserDefaults(suiteName: DebugTour.updateDomain)!
+                } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
+                    preferences = DebugTour.shapePreferences
                 }
             #endif
             _studio = StateObject(wrappedValue: Studio(library: library, preferences: preferences))

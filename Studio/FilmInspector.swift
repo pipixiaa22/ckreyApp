@@ -86,6 +86,8 @@ struct FilmInspector: View {
                                         Button("指定为" + role.name) { work.assign(role.id, to: work.checked) }
                                     }
                                     Button("新建角色…") { work.panel = .roles }
+                                    Button("为所选句生成语音…") { work.openSpeech(ids: work.checked) }
+                                        .disabled(work.voiceTaskLabel != nil)
                                     Button("为所选句分配录音…") { work.pickAudio(.cue(nil)) }
                                     Button("用一条长录音分句…") { work.pickAudio(.split(work.selectedLines.map(\.id))) }
                                         .disabled(work.selectedLines.count < 2)
@@ -108,19 +110,25 @@ struct FilmInspector: View {
             }
             Divider()
             HStack {
-                Menu("导入配音") {
+                Menu("配音文件") {
                     Button("为所选句导入…") { work.pickAudio(.cue(work.cueID)) }.disabled(work.cueID == nil)
                     Button("按文件名批量分配…") { work.pickAudio(.cue(nil)) }
                     Button("长录音分句…") {
                         let ids = (work.checked.isEmpty ? work.lines : work.selectedLines).map(\.id)
                         work.pickAudio(.split(ids))
                     }.disabled(work.lines.count < 2)
+                    Divider()
+                    Button("导出全片配音 WAV…") { work.exportSpeech() }
+                        .disabled(work.plan?.sounds.isEmpty != false || work.voiceTaskLabel != nil)
+                    if let take = work.cue?.active {
+                        Button("导出本句 WAV…") { work.exportSpeech(take, number: work.shot?.number) }
+                    }
                     if !work.draft.inbox.isEmpty {
                         Divider()
                         Button("收件区（\(work.draft.inbox.count)）") { work.route(work.draft.inbox, target: .cue(nil)) }
                     }
                 }
-                Button("生成缺失配音") { work.requestJobs() }.studioButtons(.borderedProminent)
+                Button { work.openSpeech() } label: { Label("文本转语音", systemImage: "waveform") }.studioButtons(.borderedProminent)
                     .disabled(work.voiceTaskLabel != nil)
             }.padding(12)
         }
@@ -156,9 +164,8 @@ struct FilmInspector: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("已有录音") { work.pickAudio(.cue(nil)) }
-                Button("按角色生成") {
-                    work.modeHint = false
-                    work.panel = .roles
+                Button("文本转语音") {
+                    work.openSpeech()
                 }
                 Button("先看无声") {
                     work.modeHint = false
@@ -285,7 +292,7 @@ struct FilmInspector: View {
             }
             if !cue.takes.isEmpty { FilmCandidates(work: work, player: work.player, cue: cue) }
             Menu("更多操作") {
-                Button("本句单独指定音色…") { work.panel = .roles }
+                Button("本句文本转语音…") { work.openSpeech(ids: [cue.id]) }
                 if cue.voice != nil { Button("恢复角色音色") { work.editCue(cue.id, "恢复角色音色") { $0.voice = nil } } }
                 if cue.take != nil {
                     Menu("与另一句交换录音") {

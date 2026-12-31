@@ -60,6 +60,13 @@ struct FilmExportSheet: View {
             Divider()
             HStack {
                 Button(delivery.running ? "继续编辑" : "关闭") { work.panel = nil }.keyboardShortcut(.cancelAction)
+                if !delivery.running, delivery.pending.isEmpty,
+                    work.lines.contains(where: { $0.pending || $0.stale })
+                {
+                    Button("文本转语音…") {
+                        work.openSpeech(ids: Set(work.lines.filter { $0.pending || $0.stale }.map(\.id)))
+                    }.disabled(work.voiceTaskLabel != nil)
+                }
                 Spacer()
                 if delivery.running {
                     Button("停止任务") { delivery.cancel() }

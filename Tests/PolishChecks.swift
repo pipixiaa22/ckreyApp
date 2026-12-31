@@ -2,6 +2,7 @@ import AppKit
 
 extension Checks {
     @MainActor static func polish(_ root: URL) async throws {
+        try bubblePreferences(root)
         let lib = try Library(root: root.appendingPathComponent("polish"))
         let suite = "local.mangastudio.polish.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!

@@ -308,6 +308,7 @@ struct FilmOverview: View {
                 Button("清空") { work.checked.removeAll() }
                 Spacer()
                 Button("指定角色") { work.panel = .roles }.disabled(work.checked.isEmpty)
+                Button("文本转语音") { work.openSpeech() }.disabled(work.checked.isEmpty || work.voiceTaskLabel != nil)
                 Button("完成") { work.panel = nil }.keyboardShortcut(.defaultAction)
             }
         }.frame(width: 580).padding(22)

@@ -136,6 +136,7 @@ private final class FilmAudioGraph: @unchecked Sendable {
     private(set) var placeholder: (scene: UUID, size: CGSize, image: CGImage)?
     @Published private(set) var playing = false
     @Published private(set) var playingTake: UUID?
+    @Published private(set) var playingSample: String?
     @Published var solo = FilmSolo.all
     @Published var error: String?
     @Published var looping = false
@@ -290,6 +291,7 @@ private final class FilmAudioGraph: @unchecked Sendable {
         audition?.stop()
         audition = nil
         playingTake = nil
+        playingSample = nil
     }
     func audition(_ take: FilmTake, store: AssetStore) {
         if playingTake == take.id {
@@ -316,11 +318,17 @@ private final class FilmAudioGraph: @unchecked Sendable {
             }
         }
     }
-    func sample(_ data: Data) throws {
+    func sample(_ data: Data, id: String? = nil) throws {
         pause()
         stopAudition()
         let player = try AVAudioPlayer(data: data)
         audition = player
         guard player.play() else { throw StudioError("试听样本无法播放。") }
+        playingSample = id
+        let token = auditionToken
+        auditionTask = Task { [weak self] in
+            while player.isPlaying && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            if self?.auditionToken == token { self?.stopAudition() }
+        }
     }
 }

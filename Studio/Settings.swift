@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 enum SettingsPane: String, CaseIterable {
-    case projects = "项目存储", shortcuts = "快捷键", updates = "软件更新"
+    case projects = "项目存储", shortcuts = "快捷键", bubbles = "默认气泡", updates = "软件更新"
 
     var symbol: String {
         switch self {
         case .projects: "folder"
         case .shortcuts: "keyboard"
+        case .bubbles: "bubble.left"
         case .updates: "arrow.triangle.2.circlepath"
         }
     }
@@ -17,6 +18,7 @@ struct StudioSettings: View {
     @ObservedObject var studio: Studio
     @State private var pane: SettingsPane
     @State private var bindings: Shortcuts
+    @State private var bubbles: BubbleShelf
     @State private var location: Library.Location?
     @State private var storageError = ""
     @State private var group = ShortcutGroup.tools
@@ -27,6 +29,7 @@ struct StudioSettings: View {
         self.studio = studio
         _pane = State(initialValue: pane)
         _bindings = State(initialValue: studio.shortcuts)
+        _bubbles = State(initialValue: studio.bubbleShelf)
     }
 
     var body: some View {
@@ -41,12 +44,23 @@ struct StudioSettings: View {
                         Text(group.rawValue).font(.headline).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if pane == .bubbles && !bubbles.slots.isEmpty {
+                        Menu("使用常用样式") {
+                            ForEach(bubbles.slots) { slot in
+                                Button { bubbles.defaultID = slot.id } label: {
+                                    if slot.id == bubbles.defaultID { Label(slot.name, systemImage: "checkmark") }
+                                    else { Text(slot.name) }
+                                }
+                            }
+                        }.fixedSize()
+                    }
                 }.frame(height: 28)
                 ZStack(alignment: .topLeading) {
                     switch pane {
                     case .projects: ScrollView { storage.padding(.trailing, 4) }
                     case .shortcuts: shortcutControls
                     case .updates: UpdateSettings(updates: studio.updates)
+                    case .bubbles: BubbleSettings(studio: studio, shelf: $bubbles)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -58,12 +72,13 @@ struct StudioSettings: View {
                             bindings = Shortcuts()
                             stopRecording()
                         }.disabled(bindings == Shortcuts())
+                    } else if pane == .bubbles {
+                        Button("恢复默认气泡") { bubbles.setCreation(BubbleCreation()) }
+                            .disabled(!bubbles.hasDefault)
                     }
                     Spacer()
                     Button("取消") { studio.sheet = nil }.keyboardShortcut(.cancelAction)
-                    Button("保存设置") {
-                        studio.applySettings(bindings, location: location)
-                    }
+                    Button("保存设置") { studio.applySettings(bindings, location: location, bubbles: bubbles) }
                         .keyboardShortcut(.defaultAction).disabled(recording != nil)
                 }
             }.padding(.horizontal, 24).padding(.vertical, 20)

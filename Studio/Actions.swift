@@ -359,8 +359,7 @@ extension Studio {
         fit()
     }
     func addBubble(_ style: String? = nil, at location: CGPoint? = nil, type: Bool = false) {
-        let preset = style == nil ? bubbleShelf.defaultLook : nil
-        var b = Balloon.make(style: style, canvas: doc.rect, preset: preset)
+        var b = bubbleShelf.makeBubble(style, in: doc.rect)
         Lettering.reflow(&b, canvas: doc.rect)
         var pos = location ?? doc.rect.center
         if b.style == "scrim" {
@@ -522,7 +521,9 @@ extension Studio {
     }
     func setStyle(_ style: String) {
         if current?.kind != .bubble {
-            addBubble(style)
+            // The starred tile is also a shortcut to add the configured
+            // default, including its tail. Existing balloons only change shape.
+            addBubble(style == bubbleShelf.defaultChoice ? nil : style)
             return
         }
         let box = doc.rect

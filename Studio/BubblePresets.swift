@@ -41,7 +41,7 @@ struct BubblePresets: View {
                     guard let b = studio.current?.bubble, let name = studio.prompt("样式名称", initial: b.label) else { return }
                     studio.bubbleShelf.save(b, name: name)
                 }.disabled(!studio.canCopyStyle || shelf.slots.count >= 6)
-                Button("恢复默认") { studio.bubbleShelf.defaultID = nil }.disabled(shelf.defaultID == nil)
+                Button("恢复默认") { studio.bubbleShelf.setCreation(BubbleCreation()) }.disabled(!shelf.hasDefault)
             }.controlSize(.small)
             if !shelf.slots.isEmpty { Text("点击应用，右键管理。星标用于新建气泡。").font(.caption).foregroundStyle(.secondary) }
         }

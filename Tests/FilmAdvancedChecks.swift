@@ -187,7 +187,7 @@ extension Checks {
             let book = seeded(fixture, round: round)
             print("filmFrameCache \(round + 1)/20 seeds \(book.pages[0].artwork.layers.map { $0.bubble.ink_seed })")
             try await filmFrameCache(root, book, store: store)
-            print("pass \(round + 1)/20 · frame 93 × 2 · 44 comparisons · 0 differing pixels")
+            print("pass \(round + 1)/20 · frame 93 × 4 · 46 comparisons · 0 differing pixels")
             fflush(stdout)
         }
     }
@@ -250,6 +250,17 @@ extension Checks {
                     throw StudioError("\(kind)重绘与冷渲染不一致，帧 \(n)")
                 }
             }
+        }
+        // The third balloon starts fading in across the antialiased edge of
+        // the second. These outlines expose Quartz rounding at the clip edge.
+        for seed in [1.041444823607691, 1.8101665876582156] {
+            plain.pages[0].artwork.layers[1].bubble.ink_seed = seed
+            let test = try FilmPlan(book: plain, draft: draft, store: store, edge: 640)
+            let painter = FilmFrames(plan: test, store: store, preview: false)
+            _ = try await painter.image(at: 79 * FilmClock.frame)
+            let fade = try await painter.image(at: 93 * FilmClock.frame)
+            let full = try await FilmFrames(plan: test, store: store, preview: false).image(at: 93 * FilmClock.frame)
+            try check(try identicalPixels(fade, full) && fade.encoded() == full.encoded(), "相邻气泡淡入时局部重绘改变了轮廓")
         }
         let saved = try Portable.read(URL(fileURLWithPath: "Examples/望潮岬 · 十二页漫画.sbe"), into: store).publication
         var example = FilmDraft(pages: try saved.pagesForExport(ids: ExportPlan.parse("8,2,5", in: saved)))

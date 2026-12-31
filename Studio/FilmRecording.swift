@@ -129,7 +129,6 @@ enum FilmRecording {
 struct FilmSpeechJob: Identifiable, Equatable {
     let id: UUID
     let expectedTake: UUID?
-    let silent: Bool
     let roleName: String
     let voice: FilmVoice
     let reading: String
@@ -140,10 +139,10 @@ struct FilmSpeechJob: Identifiable, Equatable {
     init(_ cue: FilmCue, role: FilmRole?, voice: FilmVoice, limit: Int) throws {
         id = cue.id
         expectedTake = cue.chosen
-        silent = cue.silent
         roleName = role?.name ?? "单句"
         self.voice = voice
-        reading = cue.reading
+        let reading = cue.reading
+        self.reading = reading
         guard !reading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, voice.valid, limit > 0 else {
             throw StudioError("请检查朗读内容和音色。")
         }
@@ -161,22 +160,46 @@ struct FilmSpeechJob: Identifiable, Equatable {
         let data = try encoder.encode(Input(voice: identity, text: reading, limit: limit))
         key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         var parts = [String]()
-        var remaining = reading[...]
-        while !remaining.isEmpty {
-            var boundary = remaining.startIndex
+        let directions = voice.usesTags ? SpeechTags.ranges(reading).compactMap { Range($0, in: reading) } : []
+        let spans = Dictionary(uniqueKeysWithValues: directions.map { ($0.lowerBound, $0.upperBound) })
+        var start = reading.startIndex
+        while start < reading.endIndex {
+            var boundary = start
             var best: String.Index?
             var count = 0
-            for ch in remaining {
-                let n = ch.unicodeScalars.count
+            var hasText = false
+            var trailingTag: String.Index?
+            while boundary < reading.endIndex {
+                let tag = spans[boundary]
+                let end = tag ?? reading.index(after: boundary)
+                let n = reading[boundary..<end].unicodeScalars.count
                 if count + n > limit { break }
                 count += n
-                boundary = remaining.index(after: boundary)
-                if ch.isPunctuation || ch.isWhitespace { best = boundary }
+                if tag != nil {
+                    if trailingTag == nil { trailingTag = boundary }
+                } else {
+                    let ch = reading[boundary]
+                    if !ch.isWhitespace {
+                        hasText = true
+                        trailingTag = nil
+                    }
+                    if hasText && trailingTag == nil && (ch.isPunctuation || ch.isWhitespace) { best = end }
+                }
+                boundary = end
             }
-            guard boundary > remaining.startIndex else { throw StudioError("当前模型无法容纳此字符，请换用其他模型。") }
-            if boundary != remaining.endIndex, let best { boundary = best }
-            parts.append(String(remaining[..<boundary]))
-            remaining = remaining[boundary...]
+            guard boundary > start else { throw StudioError("当前模型无法容纳此字符或语气标签，请换用其他模型。") }
+            if boundary != reading.endIndex {
+                if let trailingTag, trailingTag > start {
+                    boundary = trailingTag
+                } else if let best {
+                    boundary = best
+                } else if trailingTag == start {
+                    throw StudioError("语气标签过长，请缩短后重试。")
+                }
+            }
+            let part = String(reading[start..<boundary])
+            if !part.allSatisfy(\.isWhitespace) { parts.append(part) }
+            start = boundary
         }
         chunks = parts
     }
@@ -199,7 +222,10 @@ struct FilmSpeechJob: Identifiable, Equatable {
             try result.data.write(to: path)
             let audio = try FilmAudio.ingest(path, into: store)
             parts.append(FilmClip(audio))
-            if let timing = result.timing, (try? timing.validate(length: audio.length)) != nil {
+            if let raw = result.timing, (try? raw.validate(length: audio.length)) != nil {
+                let timing =
+                    voice.usesTags && text.contains("[")
+                    ? SpeechTags.removingDirections(raw) : raw
                 for u in timing.units {
                     units.append(
                         .init(
@@ -217,7 +243,7 @@ struct FilmSpeechJob: Identifiable, Equatable {
             try FilmAudio.writeWAV(parts, from: store, to: path)
             parts = [FilmClip(try FilmAudio.ingest(path, into: store))]
         }
-        var version = FilmTake(clips: parts, transcript: reading, voice: voice, requestKey: key)
+        var version = FilmTake(clips: parts, transcript: reading, voice: voice, requestKey: key, createdAt: Date())
         if complete, !units.isEmpty {
             version.alignment = try? FilmAlignment(units: units, normalized: normalized).store(
                 in: store, length: version.length)
