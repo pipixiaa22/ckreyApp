@@ -44,7 +44,8 @@
                 window.displayIfNeeded()
                 CATransaction.flush()
             }
-            for count in [1, 16] {
+            let viewport = ProcessInfo.processInfo.environment["MANGA_VIEWPORT_BENCH"] == "1"
+            for count in viewport ? [16] : [1, 16] {
                 var doc = original
                 let center = CGPoint(x: 1440, y: 810)
                 let target = bubble(1, at: center)
@@ -56,6 +57,7 @@
                 } else {
                     doc.layers = [target]
                 }
+                if viewport { doc.base?.media.adjustments = Adjustments(contrast: 12, saturation: 20, exposure: 2) }
                 doc.reorder()
                 studio.doc = doc
                 studio.select(.layer(target.id))
@@ -63,6 +65,10 @@
                 try await Task.sleep(for: .milliseconds(420))
                 display()
                 print("fixture,\(count),\(canvas.bounds.size),\(canvas.scale),\(window.backingScaleFactor)")
+                if viewport {
+                    try await viewportBenchmark(canvas, window)
+                    return
+                }
                 for operation in ["move", "resize", "rotate"] {
                     let start = operation == "move" ? canvas.screen(center) : canvas.handles(target)[4]
                     let rotation = studio.field(\.pose.rotation, 0)
@@ -115,6 +121,211 @@
                 layer.render(in: c)
             }
             try bitmap.encoded().write(to: file)
+        }
+    }
+
+    // AppKit provides no public constructor for a pinch with a chosen phase.
+    private final class ViewportEvent: NSEvent, @unchecked Sendable {
+        var point = CGPoint.zero
+        var delta = CGPoint.zero
+        var gesturePhase = NSEvent.Phase.changed
+        var precise = true
+        override var phase: NSEvent.Phase { gesturePhase }
+        var inertia = NSEvent.Phase()
+        override var momentumPhase: NSEvent.Phase { inertia }
+        override var magnification: CGFloat { delta.y }
+        override var locationInWindow: CGPoint { point }
+        override var modifierFlags: NSEvent.ModifierFlags { [] }
+        override var hasPreciseScrollingDeltas: Bool { precise }
+        override var scrollingDeltaX: CGFloat { delta.x }
+        override var scrollingDeltaY: CGFloat { delta.y }
+    }
+
+    extension DebugTour {
+        private static func viewportBenchmark(_ canvas: StudioCanvas, _ window: NSWindow) async throws {
+            let studio = canvas.studio
+            let doc = studio.doc, revision = studio.revision
+            let undo = studio.undoName, redo = studio.redoName
+            let anchor = canvas.bounds.center + CGPoint(x: 109.125, y: -68.75)
+            let distance = CGPoint(x: -123.75, y: 68.25)
+            let event = ViewportEvent()
+            event.point = canvas.convert(anchor, to: nil)
+            func mouse(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            func display() {
+                canvas.sync()
+                window.displayIfNeeded()
+                CATransaction.flush()
+            }
+            func pixels() throws -> Data {
+                guard let layer = canvas.layer else { throw StudioError("缺少画布图层") }
+                let retina = window.backingScaleFactor
+                return try Raster.make(canvas.bounds.size.scaled(retina)) { c in
+                    c.scaleBy(x: retina, y: retina)
+                    layer.render(in: c)
+                }.encoded()
+            }
+            print("viewport-mode,\(StudioMotion.testReduced ? "reduced" : "normal")")
+            for operation in ["pinch", "pan", "wheel", "space", "moveTool"] {
+                let zoom = operation == "pinch" || operation == "wheel"
+                let hand = operation == "space" || operation == "moveTool"
+                studio.tool = operation == "moveTool" ? .move : .select
+                canvas.fit()
+                if !zoom { canvas.setZoom(canvas.scale * 1.65) }
+                try await Task.sleep(for: .milliseconds(180))
+                display()
+                let startImage = try pixels()
+                let initial = canvas.scale, fixed = canvas.world(anchor)
+                let draws = canvas.artworkDraws, builds = canvas.backgroundBuilds, captures = canvas.viewportCaptures
+                var samples = [Double]()
+                var drift: CGFloat = 0
+                var updates = 0
+                let observation = studio.zoomReadout.$scale.dropFirst().sink { _ in updates += 1 }
+                canvas.holdingSpace = operation == "space"
+                if hand { canvas.mouseDown(with: mouse(.leftMouseDown, anchor)) }
+                event.precise = operation != "wheel"
+                for step in 1...60 {
+                    event.gesturePhase = step == 1 ? .began : .changed
+                    let start = CACurrentMediaTime()
+                    if hand {
+                        canvas.mouseDragged(with: mouse(.leftMouseDragged, anchor + distance * (CGFloat(step) / 60)))
+                    } else if operation == "pinch" {
+                        event.delta = CGPoint(x: 0, y: pow(1.65, 1.0 / 60) - 1)
+                        canvas.magnify(with: event)
+                    } else {
+                        event.delta = zoom ? CGPoint(x: 0, y: log(1.65) / (60 * 0.08)) : distance * (1.0 / 60)
+                        canvas.scrollWheel(with: event)
+                    }
+                    display()
+                    samples.append((CACurrentMediaTime() - start) * 1000)
+                    let expected = zoom ? anchor : anchor + distance * (CGFloat(step) / 60)
+                    drift = max(drift, (canvas.screen(fixed) - expected).length)
+                    guard let page = canvas.viewportBounds,
+                          (page.origin - canvas.artwork.origin).length < 1e-6,
+                          abs(page.width - canvas.artwork.width) < 1e-6,
+                          abs(page.height - canvas.artwork.height) < 1e-6
+                    else { throw StudioError("内容层未跟随视口 · " + operation) }
+                    if step < 60 { try await Task.sleep(for: .milliseconds(8)) }
+                }
+                let repaint = canvas.artworkDraws - draws, rebuild = canvas.backgroundBuilds - builds
+                let snapshots = canvas.viewportCaptures - captures
+                if ProcessInfo.processInfo.environment["MANGA_BUBBLE_CAPTURE"] == "1" {
+                    try pixels().write(to: studio.library.root.appendingPathComponent(operation + "-live.png"))
+                }
+                let stop = CACurrentMediaTime()
+                if hand {
+                    canvas.mouseUp(with: mouse(.leftMouseUp, anchor + distance))
+                    canvas.holdingSpace = false
+                } else if operation == "pinch" {
+                    event.gesturePhase = .ended
+                    event.delta = .zero
+                    canvas.magnify(with: event)
+                }
+                while canvas.viewportActive && CACurrentMediaTime() - stop < 1 {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                display()
+                let settled = (CACurrentMediaTime() - stop) * 1000
+                let endDraws = canvas.artworkDraws - draws - repaint
+                // CALayer.render can ask AppKit to draw again. Check the real
+                // submitted frame and backing cache *before* taking a copy.
+                guard !canvas.viewportActive, !canvas.hasGuideProxy, endDraws > 0,
+                      canvas.lastPaintedPage == canvas.artwork, canvas.cachedBackground != nil,
+                      canvas.cachedZoom == canvas.scale * window.backingScaleFactor
+                else { throw StudioError("清晰画面尚未提交 · " + operation) }
+                try await Task.sleep(for: .milliseconds(20))
+                observation.cancel()
+                let finished = try pixels()
+                if ProcessInfo.processInfo.environment["MANGA_BUBBLE_CAPTURE"] == "1" {
+                    try finished.write(to: studio.library.root.appendingPathComponent(operation + "-end.png"))
+                }
+                canvas.cachedBackground = nil
+                canvas.needsDisplay = true
+                canvas.redrawGuides()
+                display()
+                let identical = try finished == pixels()
+                let sorted = samples.sorted()
+                let median = (sorted[29] + sorted[30]) / 2
+                print(String(format: "viewport,%@,%.4f,%.4f,%.4f,%d,%d,%d,%d,%.3f,%.12f,%d,%d",
+                    operation, median, sorted[56], samples[0], repaint, rebuild, snapshots, endDraws,
+                    settled, drift, updates, identical ? 1 : 0))
+                guard !canvas.viewportActive, finished != startImage, identical, drift < 0.000001,
+                      abs(canvas.scale - initial * (zoom ? 1.65 : 1)) < 0.000001, studio.zoomReadout.scale == canvas.scale,
+                      doc == studio.doc, revision == studio.revision, undo == studio.undoName, redo == studio.redoName
+                else { throw StudioError("视口、锚点或最终画面不一致 · " + operation) }
+                guard median <= 0.5, repaint <= 1, rebuild <= 1, snapshots == 1, settled <= 150, endDraws > 0,
+                      !zoom || updates < 60 else { throw StudioError("视口手势未达标 · " + operation) }
+            }
+
+            // Mixed input, direction reversal, inertia and very large views.
+            // No intermediate forced display between the input sources.
+            studio.tool = .select
+            canvas.fit()
+            try await Task.sleep(for: .milliseconds(100))
+            display()
+            let fitted = canvas.scale
+            let start = try pixels()
+            canvas.holdingSpace = true
+            canvas.mouseDown(with: mouse(.leftMouseDown, anchor))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, anchor + distance))
+            canvas.cancelOperation(nil)
+            canvas.holdingSpace = false
+            display()
+            guard canvas.shift == .zero, canvas.fitting, !canvas.viewportActive, try start == pixels()
+            else { throw StudioError("取消平移未恢复初始视口") }
+
+            let captures = canvas.viewportCaptures
+            event.precise = true
+            event.gesturePhase = .changed
+            for i in 0..<120 {
+                let p = anchor + CGPoint(x: CGFloat(i % 24), y: -CGFloat(i % 10))
+                let fixed = canvas.world(p)
+                event.point = canvas.convert(p, to: nil)
+                event.delta = CGPoint(x: 0, y: i % 2 == 0 ? 0.025 : 1 / 1.025 - 1)
+                canvas.magnify(with: event)
+                guard (canvas.screen(fixed) - p).length < 1e-6 else { throw StudioError("变锚点缩放漂移") }
+                event.delta = CGPoint(x: i % 2 == 0 ? 4 : -4, y: 0)
+                canvas.scrollWheel(with: event)
+            }
+            event.inertia = .ended
+            event.delta = .zero
+            canvas.scrollWheel(with: event)
+            event.inertia = []
+            display()
+            guard !canvas.viewportActive, abs(canvas.scale - fitted) < 1e-6, canvas.viewportCaptures == captures + 1
+            else { throw StudioError("混合手势或惯性停止错误") }
+
+            canvas.fit()
+            canvas.setZoom(4)
+            display()
+            event.delta = CGPoint(x: -50, y: 65)
+            canvas.scrollWheel(with: event)
+            event.delta = CGPoint(x: 0, y: -0.1)
+            canvas.magnify(with: event)
+            event.delta = .zero
+            event.gesturePhase = .ended
+            canvas.magnify(with: event)
+            display()
+            let large = try pixels()
+            canvas.needsDisplay = true
+            canvas.redrawGuides()
+            display()
+            guard canvas.cachedBackground == nil, !canvas.viewportActive, try large == pixels()
+            else { throw StudioError("高倍率视口裁剪不一致") }
+
+            canvas.fit()
+            canvas.holdingSpace = true
+            canvas.mouseDown(with: mouse(.leftMouseDown, anchor))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, anchor + distance))
+            window.makeFirstResponder(nil)
+            guard !canvas.viewportActive, canvas.drag == nil else { throw StudioError("失焦未结束平移") }
+            canvas.focus()
+            canvas.fit()
+            display()
+            print("✓ cancel, focus, 120 alternating zoom/pan pairs, momentum end and clipped high zoom")
         }
     }
 #endif

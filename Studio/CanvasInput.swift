@@ -121,6 +121,7 @@ extension StudioCanvas {
         NSCursor.arrow.set()
     }
     override func mouseDown(with event: NSEvent) {
+        finishViewport()
         guard studio.busy == nil else { return }
         if studio.samplingWhite {
             if studio.sampleWhite(at: world(location(event))) { NSCursor.arrow.set() } else { NSSound.beep() }
@@ -132,6 +133,7 @@ extension StudioCanvas {
         down = location(event)
         original = studio.doc
         initialShift = shift
+        initialFitting = fitting
         dropPanel = nil
         let p = world(down)
         if holdingSpace || studio.tool == .move || event.modifierFlags.contains(.control) {
@@ -273,9 +275,7 @@ extension StudioCanvas {
             d.updatePage(page)
         case .pan:
             if holdingSpace { spaceDragged = true }
-            fitting = false
-            shift = initialShift + (point - down)
-            needsDisplay = true
+            pan(to: initialShift + (point - down), dragging: true)
             return
         case .split(let h):
             guard var page = d.page else { return }
@@ -433,7 +433,10 @@ extension StudioCanvas {
         }
         if drag != nil {
             studio.endGroup(cancel: true)
-            if case .pan = drag { shift = initialShift }
+            if case .pan = drag {
+                shift = initialShift
+                fitting = initialFitting
+            }
             marquee = nil
             drag = nil
             dropPanel = nil
@@ -449,7 +452,8 @@ extension StudioCanvas {
     }
     override func magnify(with event: NSEvent) {
         finishText()
-        setZoom(scale * (1 + event.magnification), around: location(event))
+        setZoom(scale * (1 + event.magnification), around: location(event), continuous: true)
+        if event.phase == .ended || event.phase == .cancelled { finishViewport() }
     }
     override func scrollWheel(with event: NSEvent) {
         guard studio.busy == nil else { return }
@@ -466,11 +470,13 @@ extension StudioCanvas {
             studio.select(.panel(i), openTab: false)
             studio.change("缩放分格图片", merge: "wheel-\(i)") { $0.page?.panels[i].crop[0] = value }
         } else if event.hasPreciseScrollingDeltas && !event.modifierFlags.contains(.command) {
-            fitting = false
-            shift = shift + CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
-            needsDisplay = true
+            pan(to: shift + CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY), dragging: false)
         } else {
-            setZoom(scale * exp(amount), around: pt)
+            setZoom(scale * exp(amount), around: pt, continuous: true)
+        }
+        // The finger-up event can be followed immediately by momentum.
+        if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled {
+            finishViewport()
         }
     }
     override func keyDown(with event: NSEvent) {
@@ -533,6 +539,7 @@ extension StudioCanvas {
     }
 
     func startText(_ index: Int, point: CGPoint? = nil) {
+        finishViewport()
         finishText()
         guard studio.canEditOne, let e = studio.current, e.kind == .bubble, e.pose.visible,
             let target = studio.textTarget(index)

@@ -3,7 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 dir="$PWD/.build/bubble-benchmark"
 mkdir -p "$dir"
-if [[ "${1:-}" != "--built" ]]; then
+built=0
+for option in "$@"; do
+    case "$option" in
+        --built) built=1 ;;
+        --viewport) export MANGA_VIEWPORT_BENCH=1 ;;
+        --reduced) export MANGA_STUDIO_TEST_REDUCED=1 ;;
+        *) echo "Usage: $0 [--built] [--viewport] [--reduced]" >&2; exit 2 ;;
+    esac
+done
+if [[ $built == 0 ]]; then
     xcodebuild -project MangaStudio.xcodeproj -scheme MangaStudio -configuration Release \
         -destination 'platform=macOS,arch=arm64' -derivedDataPath "$dir/build" \
         ONLY_ACTIVE_ARCH=YES SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -quiet build

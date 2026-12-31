@@ -212,6 +212,10 @@ extension StudioCanvas {
 
     override func resignFirstResponder() -> Bool {
         holdingSpace = false
+        if case .pan = drag {
+            drag = nil
+            original = Artwork()
+        }
         return super.resignFirstResponder()
     }
 }

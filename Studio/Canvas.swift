@@ -16,11 +16,131 @@ struct CanvasHost: NSViewRepresentable {
 private final class CanvasGuides: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    // Move guides independently of the page. Only refresh this transparent
+    // bitmap when the view leaves its margins or handle sizes would drift.
+    private var proxy: CALayer?
+    #if DEBUG
+        var hasProxy: Bool { proxy != nil }
+    #endif
+    private var capturedOrigin = CGPoint.zero
+    private var capturedScale: CGFloat = 1
+    private var capturedArea = CGRect.zero
+    private var complete = false
+
+    func follow(_ canvas: StudioCanvas) {
+        guard let host = layer else { return }
+        let ratio = canvas.scale / capturedScale
+        let top = canvas.origin + (capturedArea.origin - capturedOrigin) * ratio
+        let covered = CGRect(origin: top, size: capturedArea.size.scaled(ratio))
+        if let proxy, complete || covered.contains(bounds), (0.85...1.18).contains(ratio) {
+            proxy.position = top
+            proxy.setAffineTransform(CGAffineTransform(scaleX: ratio, y: ratio))
+            return
+        }
+
+        let studio = canvas.studio
+        var area = bounds.padded(160)
+        complete = false
+        if studio.doc.page == nil, studio.doc.dual == nil, studio.canEditOne,
+           let item = studio.current, item.kind == .bubble, item.bubble.tail_shape != "bezier" {
+            let box = canvas.screen(item.visualBounds).padded(22).integral
+            if box.width <= area.width, box.height <= area.height {
+                area = box
+                complete = true
+            }
+        }
+        let retina = window?.backingScaleFactor ?? 2
+        let pixels = area.size.scaled(retina)
+        guard pixels.width * pixels.height <= 8_388_608,
+              let image = try? Raster.make(pixels, draw: { c in
+                  c.scaleBy(x: retina, y: retina)
+                  c.translateBy(x: -area.minX, y: -area.minY)
+                  canvas.guide(c)
+              }) else { thaw(); return }
+        let overlay = proxy ?? CALayer()
+        if proxy == nil {
+            overlay.anchorPoint = .zero
+            overlay.contentsScale = retina
+            host.addSublayer(overlay)
+            proxy = overlay
+            needsDisplay = true
+        }
+        capturedArea = area
+        capturedOrigin = canvas.origin
+        capturedScale = canvas.scale
+        overlay.contents = image
+        overlay.bounds = CGRect(origin: .zero, size: area.size)
+        overlay.position = area.origin
+        overlay.setAffineTransform(.identity)
+    }
+
+    func thaw() {
+        proxy?.removeFromSuperlayer()
+        proxy = nil
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard let canvas = superview as? StudioCanvas, let c = NSGraphicsContext.current?.cgContext else { return }
+        guard proxy == nil, let canvas = superview as? StudioCanvas, let c = NSGraphicsContext.current?.cgContext else { return }
         c.setLineWidth(1)
         c.setLineJoin(.round)
         canvas.guide(c)
+    }
+}
+
+/// Opaque, input-transparent cover between the artwork and CanvasGuides.
+/// Keep a bounded whole-page proxy: a viewport-only capture would expose
+/// gaps when panning or zooming out. The static drawing path stays unchanged.
+@MainActor private final class ViewportPreview: NSView {
+    private let page = CALayer()
+    #if DEBUG
+        var pageFrame: CGRect { page.frame }
+    #endif
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init?(_ canvas: StudioCanvas) {
+        let studio = canvas.studio, doc = studio.doc
+        let retina = canvas.window?.backingScaleFactor ?? 2
+        let edge = min(3072, max(512, canvas.artwork.size.long * retina))
+        let density = edge / doc.rect.size.long
+        let size = doc.rect.size.scaled(density)
+        let renderer = Renderer(doc: doc, sources: studio.sources, compare: studio.compare,
+                                previewEdge: Int(edge), scale: density)
+        guard let image = try? Raster.make(size, draw: { c in
+            c.fill(CGRect(origin: .zero, size: size), color: NSColor.white.cgColor)
+            c.scaleBy(x: CGFloat(c.width) / doc.rect.width, y: CGFloat(c.height) / doc.rect.height)
+            c.translateBy(x: -doc.rect.minX, y: -doc.rect.minY)
+            if let background = canvas.cachedBackground, canvas.cachedZoom == canvas.scale * retina {
+                c.picture(background, in: doc.rect)
+            } else {
+                renderer.drawBackground(c)
+            }
+            for (index, item) in doc.layers.enumerated() where item.pose.visible {
+                renderer.drawLayer(item, index, c)
+            }
+        }) else { return nil }
+        super.init(frame: canvas.bounds)
+        setAccessibilityElement(false)
+        wantsLayer = true
+        guard let layer else { return nil }
+        layer.backgroundColor = canvas.workspaceColor
+        layer.masksToBounds = true
+        page.anchorPoint = .zero
+        page.bounds = CGRect(origin: .zero, size: image.size)
+        page.contents = image
+        page.shadowPath = CGPath(rect: page.bounds, transform: nil)
+        page.shadowOpacity = 0.18
+        page.shadowRadius = 6 * retina
+        page.shadowOffset = CGSize(width: 0, height: 3 * retina)
+        layer.addSublayer(page)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ rect: CGRect) {
+        page.position = rect.origin
+        page.setAffineTransform(CGAffineTransform(scaleX: rect.width / page.bounds.width,
+                                                 y: rect.height / page.bounds.height))
     }
 }
 
@@ -28,10 +148,20 @@ private final class CanvasGuides: NSView {
     unowned let studio: Studio
     private let guides = CanvasGuides()
     private var bubblePreview: BubblePreview?
+    private var viewport: ViewportPreview?
+    private var settle: DispatchWorkItem?
+    private var zoomQueued = false
+    private var lastZoomUpdate = 0.0
     private var previewDeclined = false
     private(set) var drewInteractiveFrame = false
     #if DEBUG
         private(set) var artworkDraws = 0
+        private(set) var backgroundBuilds = 0
+        private(set) var viewportCaptures = 0
+        private(set) var lastPaintedPage = CGRect.null
+        var viewportActive: Bool { viewport != nil }
+        var viewportBounds: CGRect? { viewport?.pageFrame }
+        var hasGuideProxy: Bool { guides.hasProxy }
     #endif
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -55,6 +185,7 @@ private final class CanvasGuides: NSView {
     var drag: Drag? {
         didSet {
             if drag == nil {
+                if case .pan = oldValue { finishViewport() }
                 trackpadTurn = false
                 lastDragPoint = nil
                 turnDelta = 0
@@ -68,6 +199,7 @@ private final class CanvasGuides: NSView {
     private var previousIDs = [UUID]()
     var down = CGPoint.zero
     var initialShift = CGPoint.zero
+    var initialFitting = true
     var original = Artwork()
     var dropPanel: Int? { didSet { if dropPanel != oldValue { redrawGuides() } } }
     var cachedBackground: CGImage?
@@ -117,6 +249,7 @@ private final class CanvasGuides: NSView {
     required init?(coder: NSCoder) { nil }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        finishViewport()
         if window != nil {
             fit()
             focus()
@@ -132,7 +265,7 @@ private final class CanvasGuides: NSView {
         super.updateTrackingAreas()
     }
     func focus() { window?.makeFirstResponder(self) }
-    func redrawGuides() { guides.needsDisplay = true }
+    func redrawGuides() { if viewport == nil { guides.needsDisplay = true } }
     var origin: CGPoint { bounds.center + shift - studio.doc.rect.center * scale }
     func screen(_ pt: CGPoint) -> CGPoint { origin + pt * scale }
     func world(_ pt: CGPoint) -> CGPoint { (pt - origin) * (1 / scale) }
@@ -142,6 +275,7 @@ private final class CanvasGuides: NSView {
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         if size != lastSize {
+            finishViewport()
             finishBubblePreview()
             lastSize = size
             redrawGuides()
@@ -159,10 +293,102 @@ private final class CanvasGuides: NSView {
         shift = .zero
         setZoom(new, around: nil, manual: false)
     }
-    func setZoom(_ newScale: CGFloat, around point: CGPoint? = nil, manual: Bool = true) {
+    fileprivate var workspaceColor: CGColor {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return (dark ? "#ff1c1d20" : "#ffe7e8ec").ink
+    }
+
+    private func beginViewport() {
+        guard viewport == nil, window != nil, !bounds.isEmpty, !studio.doc.isEmpty,
+              marquee == nil, dropPanel == nil, studio.library.assets.decoded.canPrefetch,
+              textView == nil, bubblePreview == nil, !studio.inGesture, studio.compare == .none,
+              !studio.loadingPage, studio.resourceProblem == nil, studio.doc.videos.isEmpty,
+              let preview = ViewportPreview(self) else { return }
+        addSubview(preview, positioned: .below, relativeTo: guides)
+        viewport = preview
+        #if DEBUG
+            viewportCaptures += 1
+        #endif
+    }
+
+    // Publish the latest scale outside the NSViewRepresentable update.
+    // Never feed a delayed status-bar value back into the gesture math.
+    private func publishZoom(final: Bool) {
+        guard !zoomQueued, studio.zoomReadout.scale != scale else { return }
+        let now = CACurrentMediaTime()
+        guard final || now - lastZoomUpdate >= 0.060 else { return }
+        lastZoomUpdate = now
+        zoomQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.zoomQueued = false
+            guard self.studio.canvas === self, self.studio.zoomReadout.scale != self.scale else { return }
+            self.studio.zoomReadout.scale = self.scale
+        }
+    }
+
+    private func updateViewport(debounce: Bool) {
+        guard let viewport else {
+            needsDisplay = true
+            textView?.updateInlineFrame()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        viewport.update(artwork)
+        guides.follow(self)
+        CATransaction.commit()
+        settle?.cancel()
+        guard debounce else { return }
+
+        // Allow the full-quality draw a head start under the opaque cover.
+        // Keep the cover until 100 ms of inactivity or explicit release.
+        let deadline = DispatchTime.now() + .milliseconds(100)
+        let prepare = DispatchWorkItem { [weak self] in
+            guard let self, self.viewport != nil else { return }
+            self.needsDisplay = true
+            self.displayIfNeeded()
+            let reveal = DispatchWorkItem { [weak self] in self?.finishViewport(prepared: true) }
+            self.settle = reveal
+            DispatchQueue.main.asyncAfter(deadline: deadline, execute: reveal)
+        }
+        settle = prepare
+        DispatchQueue.main.asyncAfter(deadline: deadline - .milliseconds(40), execute: prepare)
+    }
+
+    func finishViewport(prepared: Bool = false) {
+        guard let viewport else { return }
+        settle?.cancel()
+        settle = nil
+        self.viewport = nil
+        guides.thaw()
+        viewport.removeFromSuperview()
+        publishZoom(final: true)
+        if !prepared { needsDisplay = true }
+    }
+
+    func pan(to point: CGPoint, dragging: Bool) {
+        guard point != shift else { return }
+        hoverLayer = nil
+        beginViewport()
+        fitting = false
+        shift = point
+        updateViewport(debounce: !dragging)
+    }
+
+    func zoom(by factor: CGFloat) { setZoom(scale * factor) }
+
+    func setZoom(_ newScale: CGFloat, around point: CGPoint? = nil, manual: Bool = true, continuous: Bool = false) {
         hoverLayer = nil
         let old = scale
-        scale = newScale.bounded(0.002, 16)
+        let target = newScale.bounded(0.002, 16)
+        if continuous {
+            guard target != old else { return }
+            beginViewport()
+        } else {
+            finishViewport()
+        }
+        scale = target
         if let pt = point {
             let anchor = pt - bounds.center
             shift = anchor - (anchor - shift) * (scale / old)
@@ -170,17 +396,21 @@ private final class CanvasGuides: NSView {
         if manual { fitting = false }
         if scale != old {
             finishBubblePreview()
-            cachedBackground = nil
+            if viewport == nil { cachedBackground = nil }
             redrawGuides()
         }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.studio.zoom != self.scale else { return }
-            self.studio.zoom = self.scale
-        }
+        publishZoom(final: viewport == nil)
+        updateViewport(debounce: continuous)
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        finishViewport()
+        redrawGuides()
         needsDisplay = true
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        finishViewport()
         finishBubblePreview()
         cachedBackground = nil
         needsDisplay = true
@@ -220,6 +450,11 @@ private final class CanvasGuides: NSView {
             || cachedDocument.page != d.page || previousCompare != studio.compare || cachedDocument.rect != d.rect
         if baseChanged { cachedBackground = nil }
         let layersChanged = d.layers != cachedDocument.layers
+        if viewport != nil && (baseChanged || layersChanged || studio.loadingPage || studio.busy != nil
+            || previousTarget != studio.selection || previousIDs != studio.selectedIDs || previousTail != studio.activeTail
+            || studio.inGesture || textView != nil) {
+            finishViewport()
+        }
         if layersChanged { hoverBounds = nil }
         if layersChanged || baseChanged || studio.tool != .select { hoverLayer = nil }
         if previousTail != studio.activeTail {
@@ -253,6 +488,7 @@ private final class CanvasGuides: NSView {
         textView?.updateInlineFrame()
     }
     func updateFrame() {
+        finishViewport()
         if studio.doc.base?.media.video != nil || studio.doc.dual?.right?.media.video != nil { cachedBackground = nil }
         needsDisplay = true
     }
@@ -260,13 +496,13 @@ private final class CanvasGuides: NSView {
         guard let c = NSGraphicsContext.current?.cgContext, bounds.width > 0 else { return }
         #if DEBUG
             artworkDraws += 1
+            lastPaintedPage = artwork
         #endif
         drewInteractiveFrame = studio.inGesture
         c.clip(to: bounds)
         var doc = studio.doc
         if let editor = textView, editor.hasMarkedText(), let preview = editor.inlineElement { doc.replace(preview) }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        c.fill(bounds.intersection(dirtyRect), color: (dark ? "#ff1c1d20" : "#ffe7e8ec").ink)
+        c.fill(bounds.intersection(dirtyRect), color: workspaceColor)
         let page = artwork
         c.saved {
             c.setShadow(
@@ -288,9 +524,12 @@ private final class CanvasGuides: NSView {
             let cacheable =
                 !(doc.base?.media.video != nil || doc.dual?.right?.media.video != nil) && !studio.inGesture
                 && page.size.long * retina < 5400
-            if cacheable && (cachedBackground == nil || cachedZoom != scale * retina) {
+            if cachedZoom != scale * retina { cachedBackground = nil }
+            if cacheable && cachedBackground == nil {
+                #if DEBUG
+                    backgroundBuilds += 1
+                #endif
                 let factor = scale * retina
-                cachedBackground = nil
                 if studio.compare == .none, !studio.loadingPage,
                     let request = CanvasBackground(studio.currentPage, scale: factor),
                     let ref = request.base.ref, let version = studio.sources.values[ref]?.version {

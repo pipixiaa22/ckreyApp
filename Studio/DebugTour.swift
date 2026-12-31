@@ -248,6 +248,21 @@
                         studio.install([item], into: .right)
                         studio.player.seek(20)
                         try await capture("video")
+                        guard let canvas = studio.canvas, let id = studio.playingID,
+                              let start = studio.player.frames[id] else { throw StudioError("视频画布尚未就绪") }
+                        let frame = studio.player.frame
+                        studio.player.toggle()
+                        for _ in 0..<10 {
+                            canvas.setZoom(canvas.scale * 1.01, around: canvas.bounds.center, continuous: true)
+                            canvas.pan(to: canvas.shift + CGPoint(x: 2, y: 1), dragging: false)
+                            guard !canvas.viewportActive else { throw StudioError("播放中的视频被视口快照冻结") }
+                            try await Task.sleep(for: .milliseconds(25))
+                        }
+                        studio.player.stop()
+                        guard studio.player.frame > frame, let end = studio.player.frames[id], start !== end else {
+                            throw StudioError("缩放平移期间视频未进帧")
+                        }
+                        print("✓ Video advanced during viewport zoom and pan")
                     }
                     await studio.home()
                     try await capture("light")

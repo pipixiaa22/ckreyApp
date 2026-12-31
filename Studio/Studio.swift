@@ -52,6 +52,12 @@ enum Destination: Equatable {
     case pair
 }
 
+/// Only the scale label observes gesture updates. The canvas owns the
+/// exact transform used by tools, shortcuts and per-page sessions.
+@MainActor final class CanvasZoom: ObservableObject {
+    @Published var scale: CGFloat = 1
+}
+
 @MainActor final class Studio: ObservableObject {
     @Published private(set) var library: Library
     @Published private(set) var shortcuts: Shortcuts
@@ -142,7 +148,7 @@ enum Destination: Equatable {
     @Published private(set) var navigation: ProjectNavigation?
     @Published var compare: Selection = .none
     @Published var samplingWhite = false
-    @Published var zoom: CGFloat = 1
+    let zoomReadout = CanvasZoom()
     @Published var quickSearch = false
     @Published var showDialogue = false
     @Published var dialogueFocus = false
@@ -726,7 +732,7 @@ enum Destination: Equatable {
         status = ""
         playingID = nil
         inspector = .object
-        zoom = 1
+        zoomReadout.scale = 1
     }
     func home() async {
         guard busy == nil, editing, mayLeaveProject else { return }

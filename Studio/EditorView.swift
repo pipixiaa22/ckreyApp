@@ -380,6 +380,13 @@ extension Studio {
         }
     }
 }
+private struct ZoomPercentage: View {
+    @ObservedObject var zoom: CanvasZoom
+    var body: some View {
+        Text("\(Int((zoom.scale * 100).rounded()))%").monospacedDigit()
+    }
+}
+
 struct ZoomBar: View {
     @ObservedObject var studio: Studio
     var body: some View {
@@ -392,7 +399,7 @@ struct ZoomBar: View {
                     .contentTransition(.opacity).studioAnimation(value: studio.status)
                 Spacer()
                 Button {
-                    studio.canvas?.setZoom(studio.zoom * 0.8)
+                    studio.canvas?.zoom(by: 0.8)
                 } label: {
                     Image(systemName: "minus")
                 }.help(studio.shortcuts.help(.zoomOut))
@@ -404,10 +411,10 @@ struct ZoomBar: View {
                         Button("\(n)%") { studio.canvas?.setZoom(CGFloat(n) / 100) }
                     }
                 } label: {
-                    Text("\(Int((studio.zoom*100).rounded()))%").monospacedDigit()
+                    ZoomPercentage(zoom: studio.zoomReadout)
                 }.fixedSize().studioHover()
                 Button {
-                    studio.canvas?.setZoom(studio.zoom * 1.25)
+                    studio.canvas?.zoom(by: 1.25)
                 } label: {
                     Image(systemName: "plus")
                 }.help(studio.shortcuts.help(.zoomIn))

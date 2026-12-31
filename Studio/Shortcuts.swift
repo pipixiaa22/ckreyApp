@@ -259,8 +259,8 @@ extension Studio {
         case .pasteStyle: pasteBalloonStyle()
         case .fit: fit()
         case .actual: canvas?.setZoom(1)
-        case .zoomIn: canvas?.setZoom(zoom * 1.25)
-        case .zoomOut: canvas?.setZoom(zoom * 0.8)
+        case .zoomIn: canvas?.zoom(by: 1.25)
+        case .zoomOut: canvas?.zoom(by: 0.8)
         case .newProject: newProject()
         case .open: pick()
         case .home: Task { await home() }
