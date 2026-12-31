@@ -4,7 +4,7 @@ import ImageIO
 
 enum ResourcePurpose: Hashable {
     case editing, thumbnail, cover, singleCover, preview, output
-    case film(Int)
+    case film(Int), strip(Int)
     var maximum: Int? {
         switch self {
         case .editing, .output: nil
@@ -12,13 +12,13 @@ enum ResourcePurpose: Hashable {
         case .cover: 640
         case .singleCover: 1024
         case .preview: 1600
-        case .film(let edge): edge
+        case .film(let edge), .strip(let edge): edge
         }
     }
     var priority: Int {
         switch self {
         case .editing: 4
-        case .output, .preview, .film: 3
+        case .output, .preview, .film, .strip: 3
         case .singleCover, .cover: 2
         case .thumbnail: 1
         }
@@ -79,6 +79,8 @@ final class ImageMemory: @unchecked Sendable {
     }
     deinit { pressure.cancel() }
     static let purge = Notification.Name("MangaStudio.purgeDecodedImages")
+    func trimIdleOriginals() { images.removeAllObjects() }
+
     func handlePressure(_ high: Bool) {
         lock.withLock { constrained = high }
         if high {
@@ -298,7 +300,8 @@ struct PageResourceProvider: Sendable {
         return result
     }
     func resources(
-        for page: PublicationPage, number: Int, purpose: ResourcePurpose, cache: Bool = true, speculative: Bool = false
+        for page: PublicationPage, number: Int, purpose: ResourcePurpose, cache: Bool = true, speculative: Bool = false,
+        active: ResourceSet = .init()
     ) async throws -> ResourceSet {
         let refs = purpose == .editing ? page.artwork.refs : page.artwork.visibleRefs
         var result = ResourceSet()
@@ -308,6 +311,11 @@ struct PageResourceProvider: Sendable {
                 group.addTask {
                     do {
                         try Task.checkCancellation()
+                        if let loaded = active.values[ref], !loaded.previewOnly,
+                           loaded.originalSize == loaded.image.size,
+                           let key = try? ResourceKey(store.url(ref), .editing), key.cacheID == loaded.version {
+                            return (ref, loaded)
+                        }
                         let source = try await load(ref, purpose, cache: cache, speculative: speculative)
                         try Task.checkCancellation()
                         return (ref, source)
@@ -376,7 +384,11 @@ struct PageResourceProvider: Sendable {
 extension ResourceSet {
     func originals(for page: PublicationPage, number: Int, provider: PageResourceProvider?) async throws -> ResourceSet
     {
-        if let provider { return try await provider.resources(for: page, number: number, purpose: .output) }
+        if let provider {
+            let bank = try await provider.resources(for: page, number: number, purpose: .output, active: self)
+            try bank.requireOriginals(for: page.artwork)
+            return bank
+        }
         try requireOriginals(for: page.artwork, number: number)
         return selected(page.artwork)
     }

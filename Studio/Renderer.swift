@@ -76,6 +76,7 @@ struct Renderer {
     var lobe = 0
     var previewEdge = 0
     var interactive = false
+    var cacheEffects = true
     var scale: CGFloat = 1
     var filmInk: [Int: FilmInk] = [:]
     var filmOpacity: CGFloat = 1
@@ -202,7 +203,7 @@ struct Renderer {
         if recipe == Adjustments() { return image }
         let limit = interactive ? min(1280, max(768, previewEdge)) : previewEdge
         return Filters.shared.image(
-            image, key: interactive ? nil : ref.flatMap { sources.values[$0]?.version ?? $0.asset }, recipe: recipe, maxEdge: limit)
+            image, key: interactive || !cacheEffects ? nil : ref.flatMap { sources.values[$0]?.version ?? $0.asset }, recipe: recipe, maxEdge: limit, transient: !cacheEffects)
     }
     private func drawMedia(_ e: Element, _ target: Selection, _ c: CGContext) {
         let m = e.media
@@ -249,7 +250,7 @@ struct Renderer {
         let blocks = mask.mode == "pixelate"
         let cache = RenderCache.shared.masks, key = e.id.uuidString as NSString
         let inputs: RenderCache.Inputs?
-        if !interactive, compare == .none, filmInk.isEmpty, frames.isEmpty, doc.videos.isEmpty,
+        if cacheEffects, !interactive, compare == .none, filmInk.isEmpty, frames.isEmpty, doc.videos.isEmpty,
            sources.values.values.allSatisfy({ $0.version != nil }) {
             inputs = RenderCache.Inputs(base: doc.base, dual: doc.dual, page: doc.page,
                 media: doc.layers.prefix(index).filter { $0.kind == .media && $0.pose.visible },
@@ -291,7 +292,7 @@ struct Renderer {
         }
         return Filters.shared.image(
             image, key: nil, recipe: .init(), pixel: blocks ? max(2, k * unit * 0.21) : 0,
-            blur: blocks ? 0 : max(1, k * unit * 0.13))
+            blur: blocks ? 0 : max(1, k * unit * 0.13), transient: !cacheEffects)
     }
     private func drawBalloon(_ b: Balloon, hide: Int?, _ c: CGContext) {
         let shadow = b.shadow

@@ -16,6 +16,10 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         try await softwareUpdates()
         Lettering.registerFonts()
+        if CommandLine.arguments.contains("--strip-benchmark") {
+            try await stripBenchmark(root)
+            return
+        }
         if CommandLine.arguments.contains("--film-benchmark") {
             try await FilmBench.run(root)
             return

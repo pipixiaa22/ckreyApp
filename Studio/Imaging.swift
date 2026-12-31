@@ -34,6 +34,20 @@ extension CGImage {
         guard CGImageDestinationFinalize(output) else { throw StudioError("无法编码图片") }
         return data as Data
     }
+    func writeImage(to url: URL, format: OutputFormat, quality: CGFloat) throws {
+        try Task.checkCancellation()
+        if format == .webp {
+            try Data().write(to: url, options: .withoutOverwriting)
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            _ = try WebP.encode(self, file: file)
+            return
+        }
+        guard let output = CGImageDestinationCreateWithURL(url as CFURL, format.type.identifier as CFString, 1, nil)
+        else { throw StudioError("无法创建图片文件") }
+        CGImageDestinationAddImage(output, self, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(output) else { throw StudioError("无法完成图片编码，请检查磁盘空间") }
+    }
     func turned(_ turns: Int) throws -> CGImage {
         let n = (turns % 4 + 4) % 4
         if n == 0 { return self }
@@ -177,6 +191,11 @@ final class Filters: @unchecked Sendable {
     private let ci = CIContext(options: [
         .workingColorSpace: Raster.rgb, .outputColorSpace: Raster.rgb, .cacheIntermediates: false,
     ])
+    // Destination-owned storage prevents long export runs from accumulating
+    // purgeable Core Image results. Keep the canvas context independent.
+    private let exportCI = CIContext(options: [
+        .memoryTarget: 64, .workingColorSpace: Raster.rgb, .outputColorSpace: Raster.rgb, .cacheIntermediates: false,
+    ])
     private static let software = CIContext(options: [
         .useSoftwareRenderer: true, .workingColorSpace: Raster.rgb, .outputColorSpace: Raster.rgb,
         .cacheIntermediates: false,
@@ -202,6 +221,7 @@ final class Filters: @unchecked Sendable {
         cache.removeAllObjects()
         RenderCache.shared.clear()
         ci.clearCaches()
+        exportCI.clearCaches()
         Self.software.clearCaches()
     }
     static func process(_ input: CIImage, extent rect: CGRect, recipe a: Adjustments,
@@ -227,7 +247,7 @@ final class Filters: @unchecked Sendable {
 
     func image(
         _ image: CGImage, key: String?, recipe a: Adjustments, maxEdge: Int = 0,
-        pixel: CGFloat = 0, blur: CGFloat = 0
+        pixel: CGFloat = 0, blur: CGFloat = 0, transient: Bool = false
     ) -> CGImage {
         let scale = maxEdge > 0 ? min(1, CGFloat(maxEdge) / image.size.long) : 1
         if scale == 1 && a == Adjustments() && pixel == 0 && blur == 0 { return image }
@@ -242,6 +262,14 @@ final class Filters: @unchecked Sendable {
         #if DEBUG
             if Thread.isMainThread { mainReadbacks += 1 }
         #endif
+        if transient, let canvas = try? Raster.context(rect.size), let bytes = canvas.data {
+            let output = CIRenderDestination(bitmapData: bytes, width: canvas.width, height: canvas.height,
+                                             bytesPerRow: canvas.bytesPerRow, format: .BGRA8)
+            output.colorSpace = Raster.rgb
+            output.isFlipped = true
+            if (try? exportCI.startTask(toRender: im.cropped(to: rect), to: output).waitUntilCompleted()) != nil,
+               let rendered = canvas.makeImage() { return rendered }
+        }
         guard let out = ci.createCGImage(im, from: rect) ?? Self.software.createCGImage(im, from: rect)
             ?? cpu(image, rect.size, a, pixel * scale, r) else {
             // A redaction must never silently expose its source on a filter failure.

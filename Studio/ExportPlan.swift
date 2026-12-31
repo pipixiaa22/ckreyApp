@@ -131,10 +131,10 @@ struct RecordedFrame {
 }
 
 extension PageResourceProvider {
-    func renderer(_ page: PublicationPage, number: Int, playhead: RecordedFrame?, preview: Bool) async throws
+    func renderer(_ page: PublicationPage, number: Int, playhead: RecordedFrame?, preview: Bool, active: ResourceSet = .init()) async throws
         -> Renderer
     {
-        let bank = try await resources(for: page, number: number, purpose: preview ? .preview : .output)
+        let bank = try await resources(for: page, number: number, purpose: preview ? .preview : .output, active: active)
         let videos = page.artwork.videos
         var frames = [UUID: CGImage]()
         if let active = videos.first(where: { $0.id == playhead?.clip }) ?? videos.first,

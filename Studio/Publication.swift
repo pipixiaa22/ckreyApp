@@ -81,9 +81,14 @@ struct Publication: Equatable {
 extension Publication {
     /// The library and history show a contact sheet instead of hiding edits
     /// to the second and third images behind a single cover.
-    func thumbnail(store: AssetStore) async throws -> Data {
+    func sameCover(as old: Publication) -> Bool {
+        // Structural equality avoids collisions and never encodes image data.
+        pages.prefix(3).elementsEqual(old.pages.prefix(3)) { $0.artwork == $1.artwork }
+    }
+
+    func thumbnail(store: AssetStore, active: ResourceSet = .init(), validateAssets: Bool = true) async throws -> Data {
         let provider = PageResourceProvider(store: store)
-        try provider.validate(self)
+        if validateAssets { try provider.validate(self) }
         let cards = pages.prefix(3)
         let tile = CGSize(width: (640 - 4 * CGFloat(cards.count - 1)) / CGFloat(cards.count), height: 426)
         let bank = try await withThrowingTaskGroup(of: ResourceSet.self) { group in
@@ -95,7 +100,7 @@ extension Publication {
                     art.rect.size.long * art.rect.size.fit(tile) <= 256
                     && art.page == nil && art.dual == nil && art.layers.allSatisfy { $0.ref == nil }
                 let purpose: ResourcePurpose = !multi ? .singleCover : (compact ? .thumbnail : .cover)
-                group.addTask { try await provider.resources(for: page, number: number + 1, purpose: purpose) }
+                group.addTask { try await provider.resources(for: page, number: number + 1, purpose: purpose, active: active) }
             }
             var bank = ResourceSet()
             for try await part in group { bank.merge(part) }

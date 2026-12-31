@@ -74,26 +74,28 @@ struct CreatorExport {
             attributes: [.posixPermissions: 0o700])
         var succeeded = false
         defer { if !succeeded { remove() } }
-        for i in 0..<count {
+        if count > 4 { provider?.store.decoded.trimIdleOriginals() }
+        let pages = batch?.pages ?? [singlePage ?? PublicationPage(current.doc)]
+        try await BatchExport.eachPage(pages, style: style, progress: progress) { i, page in
             try Task.checkCancellation()
-            let page = batch?.pages[i] ?? singlePage ?? PublicationPage(current.doc)
             let number = pageNumbers[page.id] ?? i + 1
             do {
                 let bank = try await current.sources.originals(for: page, number: number, provider: provider)
                 try autoreleasepool {
                     let renderer = Renderer(
                         doc: page.artwork, sources: bank, frames: batch == nil ? current.frames : [:])
-                    let data = try style.imageData(renderer, format: format, quality: quality)
-                    if let platform = platforms.first(where: { data.count > $0.maxMB * 1_000_000 }) {
+                    let file = folder.appendingPathComponent("\(i + 1).\(format.ext)")
+                    try style.writeImage(renderer, format: format, quality: quality, to: file)
+                    guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+                        throw StudioError("无法确认导出文件大小")
+                    }
+                    if let platform = platforms.first(where: { size > $0.maxMB * 1_000_000 }) {
                         throw StudioError("超过\(platform.title)的 \(platform.maxMB) MB 限制，请减小尺寸或改用 JPEG。")
                     }
-                    try data.write(
-                        to: folder.appendingPathComponent("\(i + 1).\(format.ext)"), options: .withoutOverwriting)
                 }
             } catch is CancellationError { throw CancellationError() } catch {
                 throw StudioError("输出第 \(i + 1) 张（原第 \(number) 页）失败。\n\(error.localizedDescription)")
             }
-            await progress(Double(i + 1) / Double(count))
         }
         try Task.checkCancellation()
         for platform in platforms {

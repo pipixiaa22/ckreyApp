@@ -319,6 +319,13 @@ final class Library: @unchecked Sendable {
                 pageCount: Int($0.int(3)))
         }
     }
+    func previousCover(_ project: Project) throws -> Data? {
+        try readDB().rows(
+            "SELECT thumbnail FROM versions WHERE project=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1",
+            [.string(project.id), .int(project.version), .int(project.version)]
+        ) { $0.data(0) }.first
+    }
+
     func thumbnail(_ version: Int64) throws -> Data {
         try readDB().rows("SELECT thumbnail FROM versions WHERE id=?", [.int(version)]) { $0.data(0) }.first ?? Data()
     }
@@ -339,13 +346,13 @@ final class Library: @unchecked Sendable {
     @discardableResult
     func save(
         _ p: Project, publication: Publication, thumbnail: Data, kind: String, previousAuto: Int64? = nil,
-        now: Date = Date()
+        now: Date = Date(), unchangedRefs: Set<AssetRef> = []
     ) throws -> Int64 {
         let json = String(decoding: try publication.encoded(), as: UTF8.self)
         let time = now.timeIntervalSince1970
         let refs = publication.refs
         return try write { db in
-            for ref in refs {
+            for ref in refs where kind != "auto" || !unchangedRefs.contains(ref) {
                 guard try assets.url(ref).checkResourceIsReachable() else { throw StudioError("工程素材缺失，请检查存储位置") }
             }
             let key = SQL.string(p.id)

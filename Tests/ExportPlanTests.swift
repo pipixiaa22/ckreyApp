@@ -1,6 +1,36 @@
 import AppKit
 
 extension Checks {
+    static func stripBenchmark(_ root: URL) async throws {
+        let store = try AssetStore(root.appendingPathComponent("strip-assets"))
+        let format: OutputFormat = CommandLine.arguments.contains("--webp") ? .webp : .png
+        let n = format == .webp ? 4 : 10
+        let size = CGSize(width: 2000, height: 4000)
+        let picture = try StoryFixture.landscape(3)
+        let ref = try store.putPNG(picture.encoded())
+        let pages = (0..<n).map { i in
+            var art = Artwork()
+            art.base = Element(.media(Media(size: size, image: ref)), z: -1)
+            art.fitMedia()
+            var bubble = Balloon.make(style: "oval", canvas: art.rect)
+            bubble.ink_seed = 1
+            bubble.setText("第 \(i + 1) 页，灯塔。")
+            art.layers = [Element(.bubble(bubble), at: CGPoint(x: 950, y: 530 + i * 200))]
+            return PublicationPage(art)
+        }
+        let destination = try ExportDestination(name: "strip", directory: root.path)
+        let sampler = FilmBench.Sampler()
+        let start = ProcessInfo.processInfo.systemUptime
+        let url = try await StripOptions().write(pages, numbers: [:], provider: PageResourceProvider(store: store),
+            style: FrameDesign(), format: format, quality: 1, destination: destination, replace: true) { _ in }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        print("strip,\(format.ext),\(elapsed),\(Double(usage.ru_maxrss) / 1048576),\(sampler.peak)")
+        let result = try Raster.load(url)
+        try check(result.width == 2000 && result.height == 4000 * n)
+    }
+
     @MainActor static func exportPlan(_ root: URL) async throws {
         let lib = try Library(root: root.appendingPathComponent("export-plan"))
         let provider = PageResourceProvider(store: lib.assets)
@@ -20,6 +50,26 @@ extension Checks {
             pages[3].artwork.base?.media.trim = [6, 18]
         }
         let original = Publication(pages: pages)
+        var revised = original
+        revised.pages[4].artwork.base?.media.adjustments = Adjustments(contrast: 23)
+        try check(original.sameCover(as: revised))
+        revised.pages[1].artwork.base?.media.adjustments = Adjustments(temperature: 24)
+        try check(!original.sameCover(as: revised))
+        let active = try await provider.resources(for: pages[0], number: 1, purpose: .editing)
+        lib.assets.decoded.activate(active)
+        let reuse = try await active.originals(for: pages[0], number: 1, provider: provider)
+        let originalRef = pages[0].artwork.base!.ref!
+        try check(active[originalRef] === reuse[originalRef], "导出应复用活跃原图")
+        let cancelFolder = root.appendingPathComponent("cancel-batch")
+        try fm.createDirectory(at: cancelFolder, withIntermediateDirectories: false)
+        let batchTask = Task {
+            try await BatchExport.write(Publication(pages: Array(pages.prefix(3))), sources: active,
+                style: .init(), format: .png, quality: 1, title: "取消", into: cancelFolder, provider: provider) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do { _ = try await batchTask.value; throw StudioError("取消批量导出后仍写出文件") } catch is CancellationError {}
+        try check(try fm.contentsOfDirectory(atPath: cancelFolder.path).isEmpty)
         let ids = pages.map(\.id)
         let result = try ExportPlan.parse("3,1-3,5", in: original)
         try check(result == [ids[2], ids[0], ids[1], ids[4]])

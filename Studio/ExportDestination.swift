@@ -58,8 +58,7 @@ struct ExportDestination {
         if format == .movie {
             try await MovieExport.write(renderer, style: style, to: temporary, progress: progress)
         } else {
-            let data = try style.imageData(renderer, format: format, quality: quality)
-            try data.write(to: temporary, options: .withoutOverwriting)
+            try style.writeImage(renderer, format: format, quality: quality, to: temporary)
         }
         return try publish(temporary, to: target, replace: replace)
     }
@@ -72,7 +71,7 @@ struct ExportDestination {
         return try publish(temporary, to: file(format), replace: replace)
     }
 
-    private func publish(_ temporary: URL, to target: URL, replace: Bool) throws -> URL {
+    func publish(_ temporary: URL, to target: URL, replace: Bool) throws -> URL {
         let fm = FileManager.default
         try Task.checkCancellation()
         if replace && fm.fileExists(atPath: target.path) {

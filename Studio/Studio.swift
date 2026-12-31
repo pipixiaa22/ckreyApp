@@ -184,8 +184,9 @@ enum Destination: Equatable {
     private var lastSaved: Publication?
     private var lastName = ""
     private var autoVersion: Int64?
-    private var saving: Task<Bool, Never>?
-    var hasPendingSave: Bool { dirty || saving != nil }
+    private var saving = false
+    private var saveWaiters = [CheckedContinuation<Void, Never>]()
+    var hasPendingSave: Bool { dirty || saving }
     private var job: Task<Void, Never>?
     private var incomingFiles = [URL]()
     private var fileDebounce: Task<Void, Never>?
@@ -649,7 +650,7 @@ enum Destination: Equatable {
     func fit() { canvas?.fit() }
 
     private func autosave() {
-        guard dirty, saving == nil, group == nil, !publication.isEmpty, busy == nil, editing,
+        guard dirty, !saving, group == nil, !publication.isEmpty, busy == nil, editing,
             Date().timeIntervalSince(lastFailure) > 8
         else { return }
         Task { await save("auto", background: true) }
@@ -660,7 +661,7 @@ enum Destination: Equatable {
     @discardableResult
     func save(_ kind: String = "manual", background: Bool = false) async -> Bool {
         if !background { finishInteraction() }
-        while let pending = saving { _ = await pending.value }
+        while saving { await withCheckedContinuation { saveWaiters.append($0) } }
         guard let item = project else { return true }
         guard !publication.isEmpty || lastSaved != nil else {
             dirty = false
@@ -673,34 +674,58 @@ enum Destination: Equatable {
         }
         let snapshot = publication
         let previous = autoVersion
+        let saved = lastSaved, active = sources, current = pageIndex
         let lib = library
-        status = "正在保存…"
+        saving = true
+        let indicator = Task { [weak self] in
+            try await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { self?.status = "正在保存…" }
+        }
+        defer {
+            indicator.cancel()
+            saving = false
+            let waiters = saveWaiters
+            saveWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
         let work = Task.detached(priority: background ? .utility : .userInitiated) {
-            let thumb = try await snapshot.thumbnail(store: lib.assets)
-            return try lib.save(item, publication: snapshot, thumbnail: thumb, kind: kind, previousAuto: previous)
-        }
-        let completion = Task { [weak self] () -> Bool in
-            guard let self else { return false }
-            defer { self.saving = nil }
-            do {
-                let id = try await work.value
-                guard self.project?.id == item.id, self.library === lib else { return false }
-                self.project?.version = id
-                self.autoVersion = kind == "auto" ? id : nil
-                self.lastSaved = snapshot
-                self.lastName = item.name
-                self.dirty = self.publication != snapshot || self.project?.name != item.name
-                self.status = self.dirty ? "有未保存的修改" : (kind == "auto" ? "已自动保存" : "已保存")
-                return true
-            } catch {
-                self.lastFailure = Date()
-                self.status = "保存失败，当前项目已保留"
-                self.report(error)
-                return false
+            let thumb: Data
+            if let saved, snapshot.sameCover(as: saved), let prior = try lib.previousCover(item),
+               !prior.isEmpty || saved == snapshot {
+                thumb = prior
+            } else {
+                thumb = try await snapshot.thumbnail(store: lib.assets, active: active, validateAssets: false)
             }
+            var unchanged = Set<AssetRef>()
+            if kind == "auto", let saved, item.version != 0 {
+                let old = Dictionary(uniqueKeysWithValues: saved.pages.map { ($0.id, $0.artwork) })
+                var affected = Set<AssetRef>()
+                for (index, page) in snapshot.pages.enumerated() {
+                    if index != current && old[page.id] == page.artwork {
+                        unchanged.formUnion(page.artwork.refs)
+                    } else { affected.formUnion(page.artwork.refs) }
+                }
+                unchanged.subtract(affected)
+            }
+            return try lib.save(item, publication: snapshot, thumbnail: thumb, kind: kind,
+                                previousAuto: previous, unchangedRefs: unchanged)
         }
-        saving = completion
-        return await completion.value
+        do {
+            let id = try await work.value
+            guard self.project?.id == item.id, self.library === lib else { return false }
+            self.project?.version = id
+            self.autoVersion = kind == "auto" ? id : nil
+            self.lastSaved = snapshot
+            self.lastName = item.name
+            self.dirty = self.publication != snapshot || self.project?.name != item.name
+            self.status = self.dirty ? "有未保存的修改" : (kind == "auto" ? "已自动保存" : "已保存")
+            return true
+        } catch {
+            self.lastFailure = Date()
+            self.status = "保存失败，当前项目已保留"
+            self.report(error)
+            return false
+        }
     }
 
     private func readyToSwitch(_ retry: @escaping @MainActor () -> Void) -> Bool {

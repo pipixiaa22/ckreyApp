@@ -103,6 +103,12 @@ extension Checks {
         masked.base?.media.adjustments = Adjustments(darken: 80)
         let changedMask = try Renderer(doc: masked, sources: model.sources).image().encoded()
         try check(firstMask != changedMask)
+        let streamed = root.appendingPathComponent("mask-direct.png")
+        try FrameDesign().writeImage(Renderer(doc: masked, sources: model.sources), format: .png, quality: 1, to: streamed)
+        let control = root.appendingPathComponent("mask-control.png")
+        try changedMask.write(to: control)
+        try check(try Raster.load(streamed).encoded() == Raster.load(control).encoded(),
+                  "直接输出的滤镜和遮挡必须与普通绘制一致")
         library.assets.decoded.handlePressure(true)
         try check(RenderCache.shared.masks.object(forKey: item.id.uuidString as NSString) == nil)
         library.assets.decoded.handlePressure(false)

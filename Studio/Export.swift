@@ -84,6 +84,14 @@ struct FrameDesign: Equatable {
             r.draw(c)
         }
     }
+    func writeImage(_ renderer: Renderer, format: OutputFormat, quality: CGFloat, to url: URL) throws {
+        try renderer.sources.requireOriginals(for: renderer.doc)
+        var working = renderer
+        working.cacheEffects = false
+        let image = try render(working)
+        try image.writeImage(to: url, format: format, quality: quality)
+    }
+
     func imageData(_ renderer: Renderer, format: OutputFormat, quality: CGFloat) throws -> Data {
         try renderer.sources.requireOriginals(for: renderer.doc)
         let image = try render(renderer)
@@ -482,13 +490,13 @@ struct ExportSheet: View {
         guard let page = previewPage else { preview = nil; return }
         let style = design
         if joined {
-            let request = strip, pages = selected, provider = studio.provider
+            let request = strip, pages = selected, provider = studio.provider, active = studio.sources
             let numbers = studio.publication.pageNumbers, chosen = format
             do {
                 try await Task.sleep(for: .milliseconds(120))
                 let task = Task.detached(priority: .userInitiated) {
                     try await request.render(pages, numbers: numbers, provider: provider, style: style,
-                                             format: chosen, preview: true)
+                                             format: chosen, preview: true, active: active)
                 }
                 let image = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
                 try Task.checkCancellation()
@@ -504,7 +512,7 @@ struct ExportSheet: View {
         if preview != nil { try? await Task.sleep(for: .milliseconds(55)) }
         guard !Task.isCancelled else { return }
         do {
-            let render = try await studio.provider.renderer(page, number: number, playhead: playhead, preview: true)
+            let render = try await studio.provider.renderer(page, number: number, playhead: playhead, preview: true, active: studio.sources)
             try Task.checkCancellation()
             let img = try await Task.detached { try style.render(render, maxEdge: 940) }.value
             guard !Task.isCancelled, plan.previewID == page.id else { return }
@@ -690,6 +698,7 @@ struct ExportSheet: View {
         let batch = pages.multi && combined == nil
         let numbers = studio.publication.pageNumbers
         let provider = studio.provider
+        let active = studio.sources
         let first = pages.pages[0]
         let number = numbers[first.id] ?? 1
         let playhead = studio.recordedFrame(for: first.id)
@@ -704,8 +713,8 @@ struct ExportSheet: View {
                 let worker = Task.detached(priority: .userInitiated) {
                     let render =
                         batch
-                        ? Renderer(doc: first.artwork, sources: .init())
-                        : try await provider.renderer(first, number: number, playhead: playhead, preview: false)
+                        ? Renderer(doc: first.artwork, sources: active)
+                        : try await provider.renderer(first, number: number, playhead: playhead, preview: false, active: active)
                     try await job.prepare(
                         current: render, batch: batch ? pages : nil, style: style, quality: q,
                         provider: batch ? provider : nil, pageNumbers: numbers, singlePage: first
@@ -749,20 +758,20 @@ struct ExportSheet: View {
             let worker = Task.detached(priority: .userInitiated) {
                 if let combined {
                     return try await combined.write(pages.pages, numbers: numbers, provider: provider, style: style,
-                        format: chosen, quality: q, destination: destination, replace: replace) { value in
+                        format: chosen, quality: q, destination: destination, replace: replace, active: active) { value in
                         await MainActor.run { progress = value }
                     }
                 }
                 if batch {
                     return try await BatchExport.write(
-                        pages, sources: ResourceSet(), style: style, format: chosen, quality: q,
+                        pages, sources: active, style: style, format: chosen, quality: q,
                         title: destination.stem,
                         into: destination.folder, filenamePrefix: prefix, provider: provider, pageNumbers: numbers
                     ) { value in
                         await MainActor.run { progress = value }
                     }
                 }
-                let render = try await provider.renderer(first, number: number, playhead: playhead, preview: false)
+                let render = try await provider.renderer(first, number: number, playhead: playhead, preview: false, active: active)
                 return try await destination.write(
                     renderer: render, style: style, format: chosen, quality: q, replace: replace
                 ) { value in await MainActor.run { progress = value } }

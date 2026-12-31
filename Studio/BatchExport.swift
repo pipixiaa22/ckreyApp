@@ -23,6 +23,37 @@ enum BatchExport {
         return name + "." + ext.ext
     }
 
+    /// One active video at a time. Bound concurrent originals and encoded
+    /// images by pixels, never by the number of pages in a publication.
+    static func eachPage(_ pages: [PublicationPage], style: FrameDesign,
+                         progress: @escaping @Sendable (Double) async -> Void,
+                         write: @escaping @Sendable (Int, PublicationPage) async throws -> Void) async throws {
+        let largest = pages.map { style.outputSize($0.artwork.rect.size) }.map { $0.width * $0.height }.max() ?? 0
+        let budget = largest > 12_000_000 || pages.contains(where: { !$0.artwork.videos.isEmpty })
+            ? 1 : (largest >= 6_000_000 ? 2 : 4)
+        let limit = min(ProcessInfo.processInfo.activeProcessorCount, budget)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var submitted = 0
+            var completed = 0
+            func launch() {
+                let i = submitted
+                submitted += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    try await write(i, pages[i])
+                    try Task.checkCancellation()
+                }
+            }
+            for _ in 0..<min(pages.count, limit) { launch() }
+            while let _ = try await group.next() {
+                completed += 1
+                await progress(Double(completed) / Double(pages.count))
+                try Task.checkCancellation()
+                if submitted < pages.count { launch() }
+            }
+        }
+    }
+
     static func write(
         _ publication: Publication, sources: ResourceSet, style: FrameDesign, format: OutputFormat,
         quality: CGFloat, title: String, into parent: URL, filenamePrefix: String? = nil,
@@ -35,7 +66,8 @@ enum BatchExport {
         try fm.createDirectory(at: temp, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: temp) }
         let count = publication.pages.count
-        for (index, page) in publication.pages.enumerated() {
+        if count > 4 { provider?.store.decoded.trimIdleOriginals() }
+        try await eachPage(publication.pages, style: style, progress: progress) { index, page in
             try Task.checkCancellation()
             let art = page.artwork
             let number = pageNumbers[page.id] ?? index + 1
@@ -51,15 +83,12 @@ enum BatchExport {
                     }
                 } else {
                     try autoreleasepool {
-                        let data = try style.imageData(render, format: ext, quality: quality)
-                        try Task.checkCancellation()
-                        try data.write(to: file)
+                        try style.writeImage(render, format: ext, quality: quality, to: file)
                     }
                 }
             } catch is CancellationError { throw CancellationError() } catch {
                 throw StudioError("输出第 \(index + 1) 张（原第 \(number) 页）失败。\n\(error.localizedDescription)")
             }
-            await progress(Double(index + 1) / Double(count))
         }
         try Task.checkCancellation()
         // Publish the completed folder as a unit and leave earlier exports alone.
