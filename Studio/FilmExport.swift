@@ -4,11 +4,130 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
+/// Each track owns a dedicated writer queue. The rendering task awaits
+/// credits without blocking a Swift executor. A credit covers construction,
+/// queueing and the append itself, so at most three frames can be outstanding.
+final class WriterLane: @unchecked Sendable {
+    typealias Append = () throws -> Void
+    private let input: AVAssetWriterInput
+    private let writer: AVAssetWriter
+    private let condition = NSCondition()
+    private var jobs = [(append: Append, last: Bool)]()
+    private var outstanding = 0
+    private var waiting: CheckedContinuation<Void, Error>?
+    private var draining = false
+    private var result: Result<Void, Error>?
+    private var lastActivity = ProcessInfo.processInfo.systemUptime
+    private var appendTime = 0.0
+    private let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+
+    init(_ writer: AVAssetWriter, _ input: AVAssetWriterInput) {
+        self.writer = writer
+        self.input = input
+        watchdog.setEventHandler { [weak self] in self?.checkWriter() }
+        watchdog.schedule(deadline: .now() + 1, repeating: 1)
+        watchdog.resume()
+        input.requestMediaDataWhenReady(on: DispatchQueue(label: "manga.append." + input.mediaType.rawValue,
+                                                         qos: .userInitiated)) { [weak self] in self?.consume() }
+    }
+
+    private func checkWriter() {
+        let stalled = condition.withLock { ProcessInfo.processInfo.systemUptime - lastActivity > 30 }
+        if writer.status == .failed || stalled {
+            fail(writer.error ?? StudioError("编码器长时间没有响应。"))
+        }
+    }
+
+    private func resolve(_ value: Result<Void, Error>) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard result == nil else { return }
+        result = value
+        jobs.removeAll()
+        watchdog.cancel()
+        waiting?.resume(with: value)
+        waiting = nil
+        condition.broadcast()
+    }
+    func fail(_ error: Error) { resolve(.failure(error)) }
+
+    private func consume() {
+        while input.isReadyForMoreMediaData {
+            condition.lock()
+            while jobs.isEmpty && result == nil { condition.wait() }
+            guard result == nil else { condition.unlock(); return }
+            let job = jobs.removeFirst()
+            condition.unlock()
+            let t = ProcessInfo.processInfo.systemUptime
+            do { try autoreleasepool(invoking: job.append) }
+            catch { fail(error); return }
+            condition.withLock {
+                lastActivity = ProcessInfo.processInfo.systemUptime
+                appendTime += lastActivity - t
+                outstanding -= 1
+                if !draining, let waiting {
+                    outstanding += 1
+                    self.waiting = nil
+                    waiting.resume()
+                }
+            }
+            if job.last {
+                input.markAsFinished()
+                resolve(.success(()))
+                return
+            }
+        }
+    }
+
+    func reserve() async throws {
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            condition.withLock {
+                if let result { continuation.resume(with: result) }
+                else if outstanding < 3 { outstanding += 1; continuation.resume() }
+                else { waiting = continuation }
+            }
+        }
+    }
+
+    func submit(last: Bool, _ append: @escaping Append) throws {
+        try condition.withLock {
+            if let result { return try result.get() }
+            jobs.append((append, last))
+            condition.signal()
+        }
+    }
+
+    func finish() async throws -> Double {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            condition.withLock {
+                if let result { continuation.resume(with: result) }
+                else { draining = true; waiting = continuation }
+            }
+        }
+        return condition.withLock { appendTime }
+    }
+
+    func run<T>(_ produce: () async throws -> T) async throws -> T {
+        try await withTaskCancellationHandler {
+            do { return try await produce() }
+            catch { fail(error); throw error }
+        } onCancel: { self.fail(CancellationError()) }
+    }
+}
+
+enum FilmCodec: String, CaseIterable {
+    case h264 = "H.264"
+    case hevc = "HEVC"
+    var type: AVVideoCodecType { self == .hevc ? .hevc : .h264 }
+}
+
 struct FilmExportStats {
     var hardware = true
     var metal = false
     var frames = 0
     var surfaces = 0
+    var holds = false
     var graphics = FilmRenderMetrics.Counters()
     var rendering = 0.0
     var encoding = 0.0
@@ -33,7 +152,7 @@ enum FilmExport {
     @discardableResult
     static func write(
         _ plan: FilmPlan, store: AssetStore, to destination: URL, hardware: Bool = true,
-        useMetal: Bool = true,
+        useMetal: Bool = true, codec: FilmCodec = .h264, platform: Bool = false,
         progress: @escaping @Sendable (FilmProgress) async -> Void = { _ in }
     ) async throws -> FilmExportStats {
         let started = now()
@@ -64,15 +183,26 @@ enum FilmExport {
         var stats: FilmExportStats
         var metal = useMetal && hardware ? FilmMetal() : nil
         var accelerated = hardware
+        var holds = !platform && hardware && useMetal
         while true {
             try Task.checkCancellation()
             do {
                 stats = try await encode(plan, store: store, to: target, hardware: accelerated,
-                                         metal: metal, progress: progress)
+                                         metal: metal, codec: platform ? .h264 : codec, platform: platform, holds: holds, progress: progress)
+                if stats.holds {
+                    let size = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard Int64(size) <= plan.estimatedBytes * 11 / 10 + 1_048_576 else {
+                        throw FilmHoldEncoder.Unsupported()
+                    }
+                }
                 break
             } catch {
                 try Task.checkCancellation()
-                if metal != nil, error is FilmMetal.Unavailable || error is EncoderFailure {
+                if holds, error is FilmHoldEncoder.Unsupported || error is EncoderFailure {
+                    holds = false
+                    await progress(.init(phase: "改用常规逐帧编码", fraction: 0))
+                } else if metal != nil, error is FilmMetal.Unavailable || error is EncoderFailure {
+                    holds = false
                     metal = nil
                     await progress(.init(phase: "切换到常规渲染", fraction: 0))
                 } else if let failure = error as? EncoderFailure {
@@ -125,7 +255,7 @@ enum FilmExport {
     }
 
     private static func encode(
-        _ plan: FilmPlan, store: AssetStore, to url: URL, hardware: Bool, metal: FilmMetal?,
+        _ plan: FilmPlan, store: AssetStore, to url: URL, hardware: Bool, metal: FilmMetal?, codec: FilmCodec, platform: Bool, holds: Bool,
         progress: @escaping @Sendable (FilmProgress) async -> Void
     ) async throws -> FilmExportStats {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -135,24 +265,27 @@ enum FilmExport {
             hardware
             ? [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
             : [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false]
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: plan.bitrate, AVVideoExpectedSourceFrameRateKey: FilmClock.fps,
+            AVVideoMaxKeyFrameIntervalKey: platform ? 60 : 120, AVVideoAllowFrameReorderingKey: false,
+        ]
+        if hardware && codec == .hevc {
+            compression[kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality as String] = true
+            compression[kVTCompressionPropertyKey_RealTime as String] = true
+        }
         let settings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoCodecKey: codec.type, AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoEncoderSpecificationKey: spec,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: plan.bitrate, AVVideoExpectedSourceFrameRateKey: FilmClock.fps,
-                AVVideoMaxKeyFrameIntervalKey: 60, AVVideoAllowFrameReorderingKey: false,
-            ] as [String: Any],
+            AVVideoCompressionPropertiesKey: compression,
         ]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw EncoderFailure(underlying: StudioError("此设备不支持当前编码设置。"))
         }
-        let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-        video.expectsMediaDataInRealTime = false
         let format = metal == nil ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         var attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: format,
@@ -164,8 +297,33 @@ enum FilmExport {
         } else {
             attributes[kCVPixelBufferMetalCompatibilityKey as String] = true
         }
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: video, sourcePixelBufferAttributes: attributes)
+        let frames = FilmFrames(plan: plan, store: store, preview: false, space: FilmFrames.videoSpace)
+        let video: AVAssetWriterInput
+        let adaptor: AVAssetWriterInputPixelBufferAdaptor?
+        let customPool: CVPixelBufferPool?
+        let hold: FilmHoldEncoder?
+        let seed: (CVPixelBuffer, CMSampleBuffer)?
+        if holds, let metal {
+            var rawPool: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rawPool) == kCVReturnSuccess,
+                  let rawPool, let first = try await frames.pixelBuffer(at: 0, metal: metal, pool: rawPool)
+            else { throw FilmHoldEncoder.Unsupported() }
+            let encoder = try FilmHoldEncoder.make(width: width, height: height, bitrate: plan.bitrate, codec: codec, pool: rawPool)
+            let sample = try encoder.prepare(first, at: 0, changed: true)()
+            video = AVAssetWriterInput(mediaType: .video, outputSettings: nil,
+                                       sourceFormatHint: CMSampleBufferGetFormatDescription(sample))
+            customPool = rawPool
+            hold = encoder
+            seed = (first, sample)
+            adaptor = nil
+        } else {
+            video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: attributes)
+            customPool = nil
+            hold = nil
+            seed = nil
+        }
+        video.expectsMediaDataInRealTime = false
         guard writer.canAdd(video) else { throw EncoderFailure(underlying: StudioError("无法创建视频轨道。")) }
         writer.add(video)
         let audio: AVAssetWriterInput?
@@ -188,90 +346,114 @@ enum FilmExport {
         }
         defer { if writer.status == .writing { writer.cancelWriting() } }
         writer.startSession(atSourceTime: .zero)
-        guard let pool = adaptor.pixelBufferPool else { throw EncoderFailure(underlying: StudioError("无法创建帧缓冲池。")) }
-        let frames = FilmFrames(plan: plan, store: store, preview: false, space: FilmFrames.videoSpace)
+        guard let pool = customPool ?? adaptor?.pixelBufferPool else { throw EncoderFailure(underlying: StudioError("无法创建帧缓冲池。")) }
         let mixer = FilmMixer(plan, store: store)
         let audioFormat = try pcmFormat()
-        var stats = FilmExportStats(hardware: hardware, metal: metal != nil)
-        var previous: CGImage?
-        var buffer: CVPixelBuffer?
-        var index = 0
-        var sample = audio == nil ? plan.encodedLength : 0
         let begin = now()
-        var lastActivity = begin
-        var lastUpdate = begin - 1
-        // One producer per media stream on a common bounded pump. Service
-        // whichever track can accept input; don't deadlock waiting for the
-        // video encoder while the muxer is waiting for more audio.
-        while index < plan.frames || sample < plan.encodedLength {
-            try Task.checkCancellation()
-            var didWork = false
-            if let audio, sample < plan.encodedLength, audio.isReadyForMoreMediaData,
-                sample <= index * FilmClock.frame + FilmClock.rate || !video.isReadyForMoreMediaData
-            {
-                let count = min(4096, plan.encodedLength - sample)
-                let start = now()
-                try autoreleasepool {
-                    let pcm = try mixer.read(at: sample, count: count)
-                    let block = try sampleBuffer(pcm, at: sample, format: audioFormat)
-                    guard audio.append(block) else { throw writer.error ?? StudioError("音轨写入失败。") }
-                }
-                stats.mixing += now() - start
-                sample += count
-                if sample == plan.encodedLength { audio.markAsFinished() }
-                didWork = true
-            }
-            if index < plan.frames, video.isReadyForMoreMediaData {
-                let start = now()
-                let time = index * FilmClock.frame
-                if let metal {
-                    if let rendered = try await frames.pixelBuffer(at: time, metal: metal, pool: pool) {
-                        buffer = rendered
-                        stats.surfaces += 1
-                    }
-                } else {
-                    let bitmap = try await frames.image(at: time)
-                    if bitmap !== previous {
-                        buffer = try autoreleasepool { try pixelBuffer(pool, image: bitmap) }
-                        previous = bitmap
-                        stats.surfaces += 1
+        let videoLane = WriterLane(writer, video)
+        let audioLane = audio.map { WriterLane(writer, $0) }
+        let phase = metal != nil ? "Metal 渲染与硬件编码" : (hardware ? "渲染与硬件编码" : "渲染与软件编码")
+        let result = try await withThrowingTaskGroup(of: FilmExportStats.self) { group in
+            if let audio, let audioLane {
+                group.addTask {
+                    try await audioLane.run {
+                        var result = FilmExportStats()
+                        var sample = 0
+                        while sample < plan.encodedLength {
+                            try await audioLane.reserve()
+                            let count = min(4096, plan.encodedLength - sample)
+                            let start = now()
+                            let block = try autoreleasepool {
+                                try sampleBuffer(mixer.read(at: sample, count: count), at: sample, format: audioFormat)
+                            }
+                            result.mixing += now() - start
+                            sample += count
+                            try audioLane.submit(last: sample == plan.encodedLength) {
+                                guard audio.append(block) else { throw writer.error ?? StudioError("音轨写入失败。") }
+                            }
+                        }
+                        _ = try await audioLane.finish()
+                        result.peak = mixer.peak
+                        result.limited = mixer.limited
+                        return result
                     }
                 }
-                let drawn = now()
-                stats.rendering += drawn - start
-                try autoreleasepool {
-                    let pts = CMTime(value: Int64(index), timescale: Int32(FilmClock.fps))
-                    guard let buffer, adaptor.append(buffer, withPresentationTime: pts) else {
-                        let error = writer.error ?? StudioError("无法写入第 \(index + 1) 帧。")
-                        if index < 3 { throw EncoderFailure(underlying: error) }
-                        throw error
+            }
+            group.addTask {
+                try await videoLane.run {
+                    var result = FilmExportStats(hardware: hardware, metal: metal != nil)
+                    var previous: CGImage?
+                    var buffer: CVPixelBuffer?
+                    var lastUpdate = begin - 1
+                    for index in 0..<plan.frames {
+                        let idle = now()
+                        try await videoLane.reserve()
+                        let start = now()
+                        result.waiting += start - idle
+                        let time = index * FilmClock.frame
+                        let previousCount = result.surfaces
+                        if index == 0, let seed {
+                            buffer = seed.0
+                            result.surfaces += 1
+                        } else if let metal {
+                            if let rendered = try await frames.pixelBuffer(at: time, metal: metal, pool: pool) {
+                                buffer = rendered
+                                result.surfaces += 1
+                            }
+                        } else {
+                            let bitmap = try await frames.image(at: time)
+                            if bitmap !== previous {
+                                buffer = try autoreleasepool { try pixelBuffer(pool, image: bitmap) }
+                                previous = bitmap
+                                result.surfaces += 1
+                            }
+                        }
+                        result.rendering += now() - start
+                        try Task.checkCancellation()
+                        guard let ready = buffer else { throw StudioError("缺少首帧") }
+                        let pts = CMTime(value: Int64(index), timescale: Int32(FilmClock.fps))
+                        let changed = result.surfaces != previousCount
+                        let compressed: (() throws -> CMSampleBuffer)?
+                        if index == 0, let seed { compressed = { seed.1 } }
+                        else { compressed = try hold?.prepare(ready, at: index, changed: changed) }
+                        try videoLane.submit(last: index == plan.frames - 1) {
+                            let written: Bool
+                            if let compressed {
+                                written = try video.append(compressed())
+                            } else {
+                                written = adaptor?.append(ready, withPresentationTime: pts) == true
+                            }
+                            guard written else {
+                                let error = writer.error ?? StudioError("无法写入第 \(index + 1) 帧。")
+                                if index < 3 { throw EncoderFailure(underlying: error) }
+                                throw error
+                            }
+                        }
+                        if now() - lastUpdate >= 0.12 {
+                            lastUpdate = now()
+                            let fraction = Double(index + 1) / Double(plan.frames)
+                            let eta = fraction > 0.01 ? (lastUpdate - begin) * (1 - fraction) / fraction : nil
+                            await progress(.init(phase: phase, fraction: fraction * 0.97, remaining: eta))
+                            try Task.checkCancellation()
+                        }
                     }
+                    result.encoding = try await videoLane.finish()
+                    result.holds = hold != nil
+                    result.frames = plan.frames
+                    result.graphics = frames.metrics.snapshot
+                    return result
                 }
-                stats.encoding += now() - drawn
-                index += 1
-                if index == plan.frames { video.markAsFinished() }
-                didWork = true
             }
-            if didWork {
-                lastActivity = now()
-                if lastActivity - lastUpdate >= 0.12 {
-                    lastUpdate = lastActivity
-                    let fraction = min(Double(index) / Double(plan.frames), Double(sample) / Double(plan.encodedLength))
-                    let eta = fraction > 0.01 ? (lastUpdate - begin) * (1 - fraction) / fraction : nil
-                    let phase = metal != nil ? "Metal 渲染与硬件编码" : (hardware ? "渲染与硬件编码" : "渲染与软件编码")
-                    await progress(.init(phase: phase, fraction: fraction * 0.97, remaining: eta))
-                }
-            } else {
-                guard writer.status == .writing, now() - lastActivity < 30 else {
-                    let error = writer.error ?? StudioError("写入超时，请检查磁盘与编码设置。")
-                    if index < 3 { throw EncoderFailure(underlying: error) }
-                    throw error
-                }
-                let idle = now()
-                try await Task.sleep(for: .microseconds(800))
-                stats.waiting += now() - idle
+            var stats = FilmExportStats(), sound = FilmExportStats()
+            for try await part in group {
+                if part.frames == 0 { sound = part } else { stats = part }
             }
+            stats.mixing = sound.mixing
+            stats.peak = sound.peak
+            stats.limited = sound.limited
+            return stats
         }
+        var stats = result
         try Task.checkCancellation()
         await progress(.init(phase: "正在封装", fraction: 0.98))
         try Task.checkCancellation()
@@ -280,14 +462,10 @@ enum FilmExport {
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? StudioError("成片封装失败。") }
         stats.closing = now() - closing
-        stats.frames = index
-        stats.graphics = frames.metrics.snapshot
-        stats.peak = mixer.peak
-        stats.limited = mixer.limited
         return stats
     }
 
-    private static func pixelBuffer(_ pool: CVPixelBufferPool, image: CGImage) throws -> CVPixelBuffer {
+    static func pixelBuffer(_ pool: CVPixelBufferPool, image: CGImage) throws -> CVPixelBuffer {
         var raw: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &raw) == kCVReturnSuccess, let buffer = raw,
             CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess
@@ -305,7 +483,7 @@ enum FilmExport {
         return buffer
     }
 
-    private static func pcmFormat() throws -> CMAudioFormatDescription {
+    static func pcmFormat() throws -> CMAudioFormatDescription {
         var desc: CMAudioFormatDescription?
         var format = FilmAudioReader.format
         guard
@@ -317,7 +495,7 @@ enum FilmExport {
         return desc
     }
 
-    private static func sampleBuffer(_ pcm: [Float], at sample: Int, format: CMAudioFormatDescription) throws
+    static func sampleBuffer(_ pcm: [Float], at sample: Int, format: CMAudioFormatDescription) throws
         -> CMSampleBuffer
     {
         var block: CMBlockBuffer?

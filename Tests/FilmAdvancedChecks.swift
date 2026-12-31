@@ -319,6 +319,9 @@ extension Checks {
         let groups = FilmDelivery.groups(plan, sites: both, local: local, rates: [:])
         try check(groups.count == 1 && groups[0].sites.count == 2)
         try check(FilmDelivery.groups(plan, sites: both, local: local, rates: [.kuaishou: 4_000_000]).count == 2)
+        let localHEVC = FilmDelivery.groups(plan, sites: both, local: local, rates: [:], codec: .hevc)
+        try check(localHEVC.count == 2 && localHEVC[0].codec == .hevc && localHEVC[0].sites.isEmpty
+            && localHEVC[1].codec == .h264 && localHEVC[1].sites == both)
         let delivery = FilmDelivery()
         func wait() async throws {
             for _ in 0..<1200 where delivery.running { try await Task.sleep(for: .milliseconds(10)) }

@@ -610,7 +610,7 @@ final class FilmFrames {
             if !provider.store.decoded.canPrefetch {
                 ahead?.1.cancel()
                 ahead = nil
-            } else if shot.end - time <= 48_000 {
+            } else if !preview || shot.end - time <= 48_000 {
                 preload(index + 1)
             }
             return Inputs(page: painter, time: time, next: nil, amount: 0)
@@ -626,13 +626,13 @@ final class FilmFrames {
         let input = try await inputs(at: sample)
         let start = ProcessInfo.processInfo.systemUptime
         defer { metrics.add(\.composition, since: start) }
-        return try autoreleasepool {
-            let shot = input.page.shot
-            let page = try input.page.sharedSurface(at: input.time, metal: metal)
-            let next = try input.next?.sharedSurface(at: shot.next - 1, metal: metal)
-            return try metal.render(page, next: next, amount: input.amount,
-                                    black: shot.scene.transition == .black, pool: pool)
+        let shot = input.page.shot
+        let (page, next) = try autoreleasepool {
+            (try input.page.sharedSurface(at: input.time, metal: metal),
+             try input.next?.sharedSurface(at: shot.next - 1, metal: metal))
         }
+        return try await metal.render(page, next: next, amount: input.amount,
+                                      black: shot.scene.transition == .black, pool: pool)
     }
 
     func image(at sample: Int) async throws -> CGImage {

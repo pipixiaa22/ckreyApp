@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Darwin
 import Foundation
@@ -62,6 +63,73 @@ enum FilmBench {
         return book
     }
 
+    /// Decode a complete CFR movie and compare all three video-range planes
+    /// to the same uncompressed Metal compositor. No full-length raw file.
+    static func quality(_ url: URL, plan: FilmPlan, store: AssetStore) async throws {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first, let metal = FilmMetal() else {
+            throw StudioError("PSNR 对照缺少视频或 Metal 设备")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: format])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? StudioError("解码失败") }
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: format, kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferWidthKey as String: Int(plan.size.width), kCVPixelBufferHeightKey as String: Int(plan.size.height),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+        var pool: CVPixelBufferPool?
+        guard CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pool) == noErr, let pool else {
+            throw StudioError("无法分配对照帧")
+        }
+        let frames = FilmFrames(plan: plan, store: store, preview: false, space: FilmFrames.videoSpace)
+        var previous: CVPixelBuffer?
+        var sum = 0.0, count = 0.0
+        for i in 0..<plan.frames {
+            if let buffer = try await frames.pixelBuffer(at: i * FilmClock.frame, metal: metal, pool: pool) {
+                previous = buffer
+            }
+            try autoreleasepool {
+                guard let previous, let sample = output.copyNextSampleBuffer(),
+                      let decoded = CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetWidth(decoded) == Int(plan.size.width),
+                      CVPixelBufferGetHeight(decoded) == Int(plan.size.height),
+                      abs(sample.presentationTimeStamp.seconds - Double(i) / 30) < 0.0001 else {
+                    throw StudioError("画面尺寸或时间戳异常 \(i)")
+                }
+                CVPixelBufferLockBaseAddress(previous, .readOnly)
+                CVPixelBufferLockBaseAddress(decoded, .readOnly)
+                defer {
+                    CVPixelBufferUnlockBaseAddress(decoded, .readOnly)
+                    CVPixelBufferUnlockBaseAddress(previous, .readOnly)
+                }
+                for plane in 0..<2 {
+                    let width = Int(plan.size.width), rows = CVPixelBufferGetHeightOfPlane(previous, plane)
+                    guard let a = CVPixelBufferGetBaseAddressOfPlane(previous, plane)?.assumingMemoryBound(to: UInt8.self),
+                          let b = CVPixelBufferGetBaseAddressOfPlane(decoded, plane)?.assumingMemoryBound(to: UInt8.self)
+                    else { throw StudioError("缺少视频通道") }
+                    let sa = CVPixelBufferGetBytesPerRowOfPlane(previous, plane)
+                    let sb = CVPixelBufferGetBytesPerRowOfPlane(decoded, plane)
+                    var error: UInt64 = 0
+                    for y in 0..<rows {
+                        let p = a + y * sa, q = b + y * sb
+                        for x in 0..<width {
+                            let delta = Int(p[x]) &- Int(q[x])
+                            error &+= UInt64(truncatingIfNeeded: delta &* delta)
+                        }
+                    }
+                    sum += Double(error)
+                    count += Double(rows * width)
+                }
+            }
+        }
+        try check(output.copyNextSampleBuffer() == nil && reader.status == .completed)
+        print("PSNR \(url.lastPathComponent) \(plan.frames) frames \(10 * log10(255 * 255 * count / sum)) dB")
+    }
+
     static func run(_ root: URL) async throws {
         let env = ProcessInfo.processInfo.environment
         let count = Int(env["FILM_PAGES"] ?? "") ?? 12
@@ -71,9 +139,33 @@ enum FilmBench {
         let digest = SHA256.hash(data: try book.encoded()).map { String(format: "%02x", $0) }.joined()
         print("fixture \(digest), \(count) distinct 4K pages, \(count * 4) lines, \(count * 5)s")
         if env["FILM_PREPARE"] == "1" { return }
+        if let path = env["FILM_QUALITY"] {
+            let plan = try FilmPlan(book: book, draft: book.film!, store: store, edge: Int(env["FILM_EDGE"] ?? "") ?? 3840)
+            try await quality(URL(fileURLWithPath: path), plan: plan, store: store)
+            return
+        }
         let base = footprint()
         print("thermal \(ProcessInfo.processInfo.thermalState.rawValue), baseline \(base) MiB")
         let now = { ProcessInfo.processInfo.systemUptime }
+        if env["FILM_CANCEL"] == "1" {
+            let plan = try FilmPlan(book: book, draft: book.film!, store: store, edge: 3840)
+            let scratch = root.appendingPathComponent("cancel-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let url = scratch.appendingPathComponent("test.mp4")
+            let task = Task { try await FilmExport.write(plan, store: store, to: url) }
+            try await Task.sleep(for: .milliseconds(900))
+            let t = now()
+            task.cancel()
+            do {
+                _ = try await task.value
+                throw StudioError("取消未阻止提交")
+            } catch is CancellationError {}
+            let elapsed = (now() - t) * 1000
+            print("cancel ms", elapsed)
+            try check(elapsed <= 200 && (try FileManager.default.contentsOfDirectory(atPath: scratch.path)).isEmpty)
+            return
+        }
         if env["FILM_PREVIEW"] == "1" {
             let plan = try FilmPlan(book: book, draft: book.film!, store: store, edge: 1280)
             let frames = FilmFrames(plan: plan, store: store, preview: true, space: FilmFrames.videoSpace)
@@ -108,13 +200,15 @@ enum FilmBench {
             try check(plan.duration == 240000 * count)
             let target = root.appendingPathComponent("bench-\(count).mp4")
             let stats = try await FilmExport.write(
-                plan, store: store, to: target, useMetal: env["FILM_METAL"] != "0"
+                plan, store: store, to: target, useMetal: env["FILM_METAL"] != "0",
+                codec: env["FILM_HEVC"] == "1" ? .hevc : .h264
             ) { p in
                 if count >= 120 {
                     print(String(format: "sample,%.3f,%.3f,%.3f", now() - start, p.fraction, footprint() - base))
                 }
             }
             let elapsed = now() - start
+            print("codec", env["FILM_HEVC"] == "1" ? "HEVC" : "H264", "CFR hold optimization", stats.holds)
             print("compositor," + (stats.metal ? "metal" : "quartz"))
             if env["FILM_METAL"] == "1" { try check(stats.metal, "Metal 渲染未启用") }
             print(String(format: "memory,%.3f,%.3f,%.3f", base, memory.peak, memory.peak - base))

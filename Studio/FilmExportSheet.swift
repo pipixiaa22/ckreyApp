@@ -5,6 +5,7 @@ struct FilmExportSheet: View {
     @ObservedObject var work: FilmWorkspace
     @ObservedObject var delivery: FilmDelivery
     @State private var local = true
+    @State private var codec = FilmCodec.h264
     @State private var sites = Set<CreatorPlatform>()
     @State private var rates = [CreatorPlatform: Int]()
     @State private var bitrate = 8
@@ -25,6 +26,7 @@ struct FilmExportSheet: View {
     }
     private var versionCount: Int {
         var versions = Set(sites.map { rates[$0] ?? bitrate * 1_000_000 })
+        if local && codec == .hevc { return versions.count + 1 }
         if local { versions.insert(bitrate * 1_000_000) }
         return versions.count
     }
@@ -33,7 +35,12 @@ struct FilmExportSheet: View {
             HStack {
                 Text("合成一个视频").font(.title2.bold())
                 Spacer()
-                Label("H.264 · 30 fps · SDR", systemImage: "film")
+                if local {
+                    Picker("本地编码", selection: $codec) {
+                        ForEach(FilmCodec.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.fixedSize().help("HEVC 可用于本地存档。平台版本始终使用 H.264。")
+                }
+                Label("30 fps · SDR", systemImage: "film")
                 if plan?.hasSound == true { Text("AAC · 48 kHz") }
             }
             if let plan {
@@ -255,7 +262,7 @@ struct FilmExportSheet: View {
             }
         }
         delivery.start(
-            FilmDelivery.groups(plan, sites: sites, local: output, rates: rates),
+            FilmDelivery.groups(plan, sites: sites, local: output, rates: rates, codec: codec),
             revision: work.revision, store: work.store)
         work.panel = nil
     }

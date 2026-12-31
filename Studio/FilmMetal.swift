@@ -68,7 +68,7 @@ final class FilmMetal {
 
     /// A nil result means that the writer can resubmit the last immutable
     /// buffer at a new presentation time. Never overwrite an in-flight frame.
-    func render(_ page: Surface, next: Surface?, amount: CGFloat, black: Bool, pool: CVPixelBufferPool) throws
+    func render(_ page: Surface, next: Surface?, amount: CGFloat, black: Bool, pool: CVPixelBufferPool) async throws
         -> CVPixelBuffer?
     {
         if next == nil, previous === page, revision == page.revision { return nil }
@@ -105,13 +105,17 @@ final class FilmMetal {
             MTLSize(width: (chroma.width + width - 1) / width, height: (chroma.height + height - 1) / height, depth: 1),
             threadsPerThreadgroup: MTLSize(width: width, height: height, depth: 1))
         encoder.endEncoding()
-        // Synchronize only changed frames before handing their IOSurfaces to
-        // AVFoundation or drawing into either shared input again.
-        withExtendedLifetime((y, uv)) {
+        // Do not reuse either mutable Quartz surface until the GPU has
+        // finished reading it. The writer can consume earlier NV12 frames.
+        defer { withExtendedLifetime((y, uv, page, next)) {} }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            command.addCompletedHandler { completed in
+                if completed.status == .completed { done.resume() }
+                else { done.resume(throwing: Unavailable()) }
+            }
             command.commit()
-            command.waitUntilCompleted()
         }
-        guard command.status == .completed else { throw Unavailable() }
+        try Task.checkCancellation()
         previous = next == nil ? page : nil
         revision = page.revision
         return buffer

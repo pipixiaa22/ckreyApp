@@ -6,6 +6,7 @@ import Foundation
 @MainActor final class FilmDelivery: ObservableObject {
     struct Output {
         let plan: FilmPlan
+        var codec: FilmCodec = .h264
         var sites: Set<CreatorPlatform>
         var local: URL?
         var job: FilmTransfer?
@@ -29,12 +30,12 @@ import Foundation
 
     static func groups(
         _ plan: FilmPlan, sites: Set<CreatorPlatform>, local: URL?,
-        rates: [CreatorPlatform: Int]
+        rates: [CreatorPlatform: Int], codec: FilmCodec = .h264
     ) -> [Output] {
-        var groups: [Output] = local == nil ? [] : [Output(plan: plan, sites: [], local: local)]
+        var groups: [Output] = local == nil ? [] : [Output(plan: plan, codec: codec, sites: [], local: local)]
         for site in CreatorPlatform.allCases where sites.contains(site) {
             let rate = rates[site] ?? plan.bitrate
-            if let i = groups.firstIndex(where: { $0.plan.bitrate == rate }) {
+            if let i = groups.firstIndex(where: { $0.codec == .h264 && $0.plan.bitrate == rate }) {
                 groups[i].sites.insert(site)
             } else {
                 var variant = plan
@@ -115,7 +116,8 @@ import Foundation
                     }
                     guard let url = local ?? job?.movie else { throw StudioError("请至少选择一个导出位置。") }
                     if !retry {
-                        let stats = try await FilmExport.write(item.plan, store: store, to: url) { [weak self] value in
+                        let stats = try await FilmExport.write(item.plan, store: store, to: url,
+                            codec: item.codec, platform: !item.sites.isEmpty) { [weak self] value in
                             await self?.update(value, index: i, count: outputs.count)
                         }
                         encoded += 1

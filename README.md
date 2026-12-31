@@ -32,6 +32,8 @@
 
 在视频工作台，鼠标移到「出场顺序」或下方镜头卡片上会高亮，点击才会选中。拖动卡片时，相邻卡片会让出位置。松开鼠标确认顺序，拖出列表再松手可取消，⌘Z 可撤销一次排序。拖动画面与「对白与配音」之间的竖线可调节两栏宽度，双击竖线恢复默认值。宽度仅在本次进入工作台期间生效。
 
+本地 MP4 可选择 H.264 或 HEVC。H.264 兼容性较好，HEVC 适合本地高清存档。平台端始终用 H.264，同时选择本地 HEVC 和平台时会单独编码。
+
 剪辑台导出时会自动尝试 Metal 加速。进度和完成提示中出现「Metal 渲染」表示使用了 GPU 合成转场并转换视频像素格式。文字排版、气泡绘制和图层遮挡沿用原有逻辑。无法使用 Metal 时切回常规渲染，仍优先尝试硬件编码。此项只影响剪辑台成片导出。
 
 ### 导入录音与分句
@@ -266,7 +268,7 @@ python3 Tests/startup.py
 
 视频测试用 `Scripts/ui-test.sh --film` 在独立库验证工作台、双联顺序、声音、撤销与草稿恢复。原生测试使用隔离模拟服务测试 ElevenLabs，不读取本人密钥。运行 `Scripts/film-benchmark.sh` 单独编译视频测试并测量 60 秒样片。随后可用 `FILM_RUNS=5 Scripts/film-benchmark.sh --built` 重复计时，`FILM_PAGES=120 Scripts/film-benchmark.sh --built` 测试 10 分钟长片，`FILM_PREVIEW=1 Scripts/film-benchmark.sh --built` 测量预览。长片首次运行会准备 120 张独立的 4K 图片，可先加 `FILM_PREPARE=1` 只生成素材。
 
-在同一批素材上复测剪辑台渲染速度，先运行 `FILM_PREPARE=1 Scripts/film-benchmark.sh`。再分别运行 `FILM_METAL=0 Scripts/film-benchmark.sh --built` 和 `FILM_METAL=1 Scripts/film-benchmark.sh --built`。前者强制常规渲染，后者要求实际使用 Metal。两者都优先使用硬件编码，结果见 `compositor` 和 `run` 行。加 `FILM_EDGE=3840` 可测 4K。每轮会覆盖相同页数的测试成片。
+在同一批素材上复测剪辑台渲染速度，先运行 `FILM_PREPARE=1 Scripts/film-benchmark.sh`。再分别运行 `FILM_METAL=0 Scripts/film-benchmark.sh --built` 和 `FILM_METAL=1 Scripts/film-benchmark.sh --built`。前者强制常规渲染，后者要求实际使用 Metal。两者都优先使用硬件编码，结果见 `compositor` 和 `run` 行。加 `FILM_EDGE=3840` 可测 4K。每轮会覆盖相同页数的测试成片。加 `FILM_HEVC=1` 测试本地 HEVC，`FILM_CANCEL=1` 检查 4K 取消耗时。可在下次覆盖前用 `FILM_QUALITY="$PWD/.build/film-benchmark/bench-12.mp4" FILM_EDGE=3840 Scripts/film-benchmark.sh --built` 对照同一 4K 样本的未压缩画面，验证逐帧时间戳和 PSNR。
 
 需要额外验证旧版 Qt 互读时，可将环境变量 `SBE_LEGACY_ROOT` 设为旧版工程的绝对路径，再运行 `Scripts/test.sh -O`。该路径需有旧版源码及其 `.venv/bin/python`，逐帧验证使用 OpenCV 和 NumPy。设置同一个环境变量后，`python3 Tests/startup.py` 也会对比旧版 dist 中可用的应用。
 
