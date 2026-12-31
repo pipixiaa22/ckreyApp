@@ -5,7 +5,14 @@ mkdir -p .build
 dir=$(mktemp -d "$PWD/.build/tour.XXXXXXXX")
 echo "$dir"
 if [[ "${2:-}" == "--reduced" ]]; then export MANGA_STUDIO_TEST_REDUCED=1; fi
-if [[ "${1:-}" == "--polish" ]]; then
+if [[ "${1:-}" == "--shapes" ]]; then
+  mkdir -p "$dir/fixtures"
+  cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
+  export MANGA_STUDIO_SHAPE_CHECK=1
+  MANGA_SHAPE_RUN=$(uuidgen)
+  export MANGA_SHAPE_RUN
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--polish" ]]; then
   mkdir -p "$dir/fixtures"
   cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
   export MANGA_POLISH_CHECK=1
@@ -35,3 +42,10 @@ MANGA_STUDIO_TEST_ROOT="$dir" MANGA_STUDIO_UI_CHECK=1 .build/Build/Products/Debu
   -library-sidebar-visible YES -library-sidebar-width 210
 cat "$dir/result.txt"
 test "$(cat "$dir/result.txt")" = ok
+if [[ "${1:-}" == "--shapes" ]]; then
+  # A fresh process and library share only this run's isolated preference suite.
+  mkdir "$dir/reopen"
+  MANGA_STUDIO_TEST_ROOT="$dir/reopen" MANGA_STUDIO_UI_CHECK=1 MANGA_SHAPE_REOPEN=1 \
+    .build/Build/Products/Debug/漫格.app/Contents/MacOS/漫格
+  test "$(cat "$dir/reopen/result.txt")" = ok
+fi

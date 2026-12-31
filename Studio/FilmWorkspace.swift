@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 enum FilmPanel: String, Identifiable {
-    case pages, roles, generate, assign, sync, music, scene, export, split, overview
+    case pages, roles, speech, generate, assign, sync, music, scene, export, split, overview
     var id: Self { self }
 }
 enum FilmImport {
@@ -38,10 +38,13 @@ enum FilmImport {
     @Published var loading = false
     @Published var voiceTaskLabel: String?
     @Published var failures: [UUID: String] = [:]
-    @Published var voices = [SpeechVoice]()
-    @Published var models = [SpeechModel]()
-    @Published var service: (any FilmSpeech)?
-    @Published var jobs = [FilmSpeechJob]()
+    let account: SpeechAccount
+    var voices: [SpeechVoice] { account.voices }
+    var models: [SpeechModel] { account.models }
+    var service: ElevenSpeech? { account.client }
+    var speechSelection: Set<UUID>?
+    @Published var speechBatch: FilmSpeechBatch?
+    var jobs: [FilmSpeechJob] { speechBatch?.items.map(\.job) ?? [] }
     @Published var pendingSources = [FilmSource]()
     @Published var mappingIDs = [UUID]()
     @Published var splitSource: FilmSource?
@@ -58,7 +61,6 @@ enum FilmImport {
     var queue: Task<Void, Never>?
     private var pendingWaves = Set<AssetRef>()
     private var waveWorker: Task<Void, Never>?
-    var forceNew = false
     private(set) var active = true
     private var token = UUID()
     private var savedPosition: (scene: UUID, local: Int)?
@@ -68,6 +70,7 @@ enum FilmImport {
 
     init(studio: Studio, draft: FilmDraft) {
         self.studio = studio
+        account = studio.speechAccount
         store = studio.library.assets
         projectID = studio.project?.id
         initial = draft
@@ -226,6 +229,10 @@ enum FilmImport {
     func playLine(_ id: UUID) {
         selectCue(id, seek: false)
         if let line { player.play(line.box..<line.end) }
+    }
+    func auditionAfterReload(_ take: FilmTake) async {
+        await building?.value
+        if active && !Task.isCancelled { player.audition(take, store: store) }
     }
 
     func choosePages(_ ids: [UUID]) {

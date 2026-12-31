@@ -46,6 +46,12 @@ struct MangaStudioApp: App {
             } else {
                 library = try Self.configuredLibrary()
             }
+            #if DEBUG
+                if override != nil && ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
+                    _studio = StateObject(wrappedValue: Studio(library: library, preferences: DebugTour.shapePreferences))
+                    return
+                }
+            #endif
             _studio = StateObject(wrappedValue: Studio(library: library))
         } catch {
             let alert = NSAlert(error: error)

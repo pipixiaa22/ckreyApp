@@ -37,23 +37,108 @@ enum FilmCredential {
     }
 }
 
-struct SpeechVoice: Decodable, Identifiable, Equatable {
+struct SpeechVoice: Codable, Identifiable, Equatable {
     let voice_id: String
     let name: String
     let preview_url: URL?
     let category: String?
+    var labels: [String: String]?
+    var description: String?
+    var is_owner: Bool?
+    var favorited_at_unix: Int?
     var id: String { voice_id }
+    var categoryName: String {
+        switch category {
+        case "cloned": "克隆"
+        case "generated": "设计"
+        case "professional": "专业"
+        case "premade": "预设"
+        default: "账号音色"
+        }
+    }
+    var personal: Bool { is_owner ?? (category == "cloned" || category == "generated") }
+    func matches(_ query: String) -> Bool {
+        query.isEmpty
+            || [name, id, description ?? "", categoryName, labels?.values.joined(separator: " ") ?? ""]
+                .contains { $0.localizedCaseInsensitiveContains(query) }
+    }
 }
-struct SpeechModel: Decodable, Identifiable, Equatable {
-    struct Language: Decodable, Equatable { let language_id: String }
+extension SpeechVoice {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        voice_id = try values.decode(String.self, forKey: .voice_id)
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? voice_id
+        // An unavailable preview or optional label must not hide the rest
+        // of the user's voice library.
+        preview_url = try? values.decode(URL.self, forKey: .preview_url)
+        category = try? values.decode(String.self, forKey: .category)
+        description = try? values.decode(String.self, forKey: .description)
+        labels = try? values.decode([String: String].self, forKey: .labels)
+        is_owner = try? values.decode(Bool.self, forKey: .is_owner)
+        favorited_at_unix = try? values.decode(Int.self, forKey: .favorited_at_unix)
+    }
+}
+struct SpeechModel: Codable, Identifiable, Equatable {
+    struct Language: Codable, Equatable { let language_id: String }
     let model_id: String
     let name: String
     let can_do_text_to_speech: Bool?
     let maximum_text_length_per_request: Int?
     let languages: [Language]?
+    var can_use_style: Bool?
+    var can_use_speaker_boost: Bool?
     var id: String { model_id }
     var chinese: Bool { languages?.contains { $0.language_id.lowercased().hasPrefix("zh") } == true }
+    var tagged: Bool { id == "eleven_v3" || id == "eleven_v4" }
+    var supportsSpeed: Bool { !id.hasPrefix("eleven_v4") }
     var limit: Int { max(1, min(maximum_text_length_per_request ?? 900, 5000)) }
+}
+extension SpeechModel {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        model_id = try values.decode(String.self, forKey: .model_id)
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? model_id
+        can_do_text_to_speech = try values.decodeIfPresent(Bool.self, forKey: .can_do_text_to_speech)
+        maximum_text_length_per_request = try values.decodeIfPresent(Int.self, forKey: .maximum_text_length_per_request)
+        languages = try values.decodeIfPresent([Language].self, forKey: .languages)
+        can_use_style = try values.decodeIfPresent(Bool.self, forKey: .can_use_style)
+        can_use_speaker_boost = try values.decodeIfPresent(Bool.self, forKey: .can_use_speaker_boost)
+    }
+}
+struct SpeechCatalog: Codable, Equatable {
+    let voices: [SpeechVoice]
+    let models: [SpeechModel]
+    let updated: Date
+    var preferred: SpeechModel? {
+        let chinese = models.filter(\.chinese)
+        let options = chinese.isEmpty ? models : chinese
+        return options.first { $0.id == "eleven_v4" } ?? options.first { $0.id == "eleven_v3" }
+            ?? options.first { $0.id == "eleven_multilingual_v2" } ?? options.first
+    }
+}
+
+struct SpeechHistoryItem: Decodable, Identifiable, Equatable {
+    let history_item_id: String
+    let date_unix: Int
+    let voice_id: String?
+    let voice_name: String?
+    let model_id: String?
+    let text: String?
+    let content_type: String?
+    var id: String { history_item_id }
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(date_unix)) }
+}
+
+struct SpeechHistoryPage: Decodable {
+    let history: [SpeechHistoryItem]
+    let has_more: Bool
+    let last_history_item_id: String?
+}
+
+struct SpeechUsage: Decodable {
+    let character_count: Int
+    let character_limit: Int
+    var remaining: Int { max(0, max(0, character_limit) - max(0, character_count)) }
 }
 struct SpeechResult {
     let data: Data
@@ -100,8 +185,9 @@ actor ElevenSpeech: FilmSpeech {
     private let credential: String
     private let session: URLSession
     private let delegate = SpeechNoRedirect()
-    private var cachedVoices: (Date, [SpeechVoice])?
-    private var cachedModels: (Date, [SpeechModel])?
+    private var cachedVoices: [SpeechVoice]?
+    private var cachedModels: [SpeechModel]?
+    private var samples = [(key: String, data: Data)]()
     static let format = "mp3_44100_128"
 
     init(key: String, configuration: URLSessionConfiguration = .ephemeral) {
@@ -117,7 +203,7 @@ actor ElevenSpeech: FilmSpeech {
 
     private func fetch(
         _ path: String, query: [URLQueryItem] = [], json: Data? = nil, file: URL? = nil,
-        boundary: String? = nil
+        boundary: String? = nil, audio: Bool = false
     ) async throws -> Data {
         var parts = URLComponents()
         parts.scheme = "https"
@@ -127,7 +213,7 @@ actor ElevenSpeech: FilmSpeech {
         guard let url = parts.url, !credential.isEmpty else { throw SpeechIssue.access }
         var request = URLRequest(url: url)
         request.setValue(credential, forHTTPHeaderField: "xi-api-key")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(audio ? "audio/*" : "application/json", forHTTPHeaderField: "Accept")
         let charged = file != nil || json != nil
         if charged {
             request.httpMethod = "POST"
@@ -154,7 +240,14 @@ actor ElevenSpeech: FilmSpeech {
             guard let http = response as? HTTPURLResponse else { throw SpeechIssue.invalid }
             switch http.statusCode {
             case 200..<300: return data
-            case 401, 403: throw SpeechIssue.access
+            case 401, 403:
+                struct ErrorBody: Decodable {
+                    struct Detail: Decodable { var status: String? }
+                    var detail: Detail
+                }
+                let status = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.detail.status
+                if status == "quota_exceeded" || status == "paid_plan_required" { throw SpeechIssue.quota }
+                throw SpeechIssue.access
             case 402: throw SpeechIssue.quota
             case 429:
                 guard attempt < 2 else { throw SpeechIssue.limited }
@@ -181,7 +274,12 @@ actor ElevenSpeech: FilmSpeech {
     }
 
     func voices() async throws -> [SpeechVoice] {
-        if let (date, list) = cachedVoices, Date().timeIntervalSince(date) < 300 { return list }
+        if let cachedVoices { return cachedVoices }
+        let list = try await fetchVoices()
+        cachedVoices = list
+        return list
+    }
+    private func fetchVoices() async throws -> [SpeechVoice] {
         struct Page: Decodable {
             let voices: [SpeechVoice]
             let has_more: Bool
@@ -192,11 +290,13 @@ actor ElevenSpeech: FilmSpeech {
         var seen = Set<String>()
         var unique = Set<String>()
         repeat {
-            var items = [URLQueryItem(name: "page_size", value: "100")]
+            var items = [
+                URLQueryItem(name: "page_size", value: "100"), .init(name: "include_total_count", value: "false"),
+            ]
             if let token { items.append(URLQueryItem(name: "next_page_token", value: token)) }
             let data = try await fetch("/v2/voices", query: items)
             let page = try JSONDecoder().decode(Page.self, from: data)
-            result.append(contentsOf: page.voices.filter { unique.insert($0.id).inserted })
+            result.append(contentsOf: page.voices.filter { Self.validID($0.id) && unique.insert($0.id).inserted })
             token = page.has_more ? page.next_page_token : nil
             if page.has_more {
                 guard let token, !token.isEmpty, seen.insert(token).inserted, seen.count < 500 else {
@@ -204,17 +304,94 @@ actor ElevenSpeech: FilmSpeech {
                 }
             }
         } while token != nil
-        cachedVoices = (Date(), result)
         return result
     }
     func models() async throws -> [SpeechModel] {
-        if let (date, list) = cachedModels, Date().timeIntervalSince(date) < 300 { return list }
+        if let cachedModels { return cachedModels }
+        let list = try await fetchModels()
+        cachedModels = list
+        return list
+    }
+    private func fetchModels() async throws -> [SpeechModel] {
         let data = try await fetch("/v1/models")
-        let models = try JSONDecoder().decode([SpeechModel].self, from: data).filter {
-            $0.can_do_text_to_speech == true
+        var unique = Set<String>()
+        return try JSONDecoder().decode([SpeechModel].self, from: data).filter {
+            $0.can_do_text_to_speech == true && !$0.id.isEmpty && unique.insert($0.id).inserted
         }
-        cachedModels = (Date(), models)
-        return models
+    }
+
+    // Publish both lists together. Failed refreshes leave the previous pair usable.
+    func restoreCatalog(_ catalog: SpeechCatalog) {
+        cachedVoices = catalog.voices
+        cachedModels = catalog.models
+    }
+
+    func reloadCatalog() async throws -> SpeechCatalog {
+        let voices = try await fetchVoices()
+        let models = try await fetchModels()
+        try Task.checkCancellation()
+        guard !models.isEmpty else { throw StudioError("账号没有可用的文本转语音模型，请检查模型读取权限。") }
+        cachedVoices = voices
+        cachedModels = models
+        samples.removeAll()
+        return SpeechCatalog(voices: voices, models: models, updated: Date())
+    }
+
+    func usage() async throws -> SpeechUsage {
+        try JSONDecoder().decode(SpeechUsage.self, from: await fetch("/v1/user/subscription"))
+    }
+
+    func history(after cursor: String?) async throws -> SpeechHistoryPage {
+        var query = [URLQueryItem(name: "source", value: "TTS"), .init(name: "page_size", value: "50")]
+        if let cursor { query.append(.init(name: "start_after_history_item_id", value: cursor)) }
+        return try JSONDecoder().decode(SpeechHistoryPage.self, from: await fetch("/v1/history", query: query))
+    }
+
+    func historyAudio(_ id: String) async throws -> Data {
+        guard Self.validID(id) else { throw SpeechIssue.parameters }
+        let key = "history-\(id)"
+        if let hit = cachedSample(key) { return hit }
+        let data = try await fetch("/v1/history/\(id)/audio", audio: true)
+        guard !data.isEmpty, data.count <= 128 * 1024 * 1024 else { throw SpeechIssue.invalid }
+        rememberSample(data, for: key)
+        return data
+    }
+
+    /// The provider's public CDN must never receive the API key.
+    func preview(_ voice: SpeechVoice) async throws -> Data {
+        guard let url = voice.preview_url, url.scheme == "https", url.host != nil else { throw SpeechIssue.invalid }
+        let key = url.absoluteString
+        if let hit = cachedSample(key) { return hit }
+        let (data, response) = try await session.data(from: url)
+        try Task.checkCancellation()
+        guard response.url?.scheme == "https", let http = response as? HTTPURLResponse,
+            (200..<300).contains(http.statusCode), !data.isEmpty, data.count <= 16 * 1024 * 1024
+        else { throw SpeechIssue.invalid }
+        rememberSample(data, for: key)
+        return data
+    }
+
+    private func cachedSample(_ key: String) -> Data? {
+        guard let index = samples.firstIndex(where: { $0.key == key }) else { return nil }
+        let hit = samples.remove(at: index)
+        samples.append(hit)
+        return hit.data
+    }
+
+    private func rememberSample(_ data: Data, for key: String) {
+        let limit = 32 * 1024 * 1024
+        guard data.count <= limit else { return }
+        samples.removeAll { $0.key == key }
+        var total = samples.reduce(data.count) { $0 + $1.data.count }
+        while samples.count >= 24 || total > limit { total -= samples.removeFirst().data.count }
+        samples.append((key, data))
+    }
+
+    private static func validID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 128
+            && id.utf8.allSatisfy {
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+            }
     }
 
     private struct Times: Decodable {
@@ -236,20 +413,28 @@ actor ElevenSpeech: FilmSpeech {
             return FilmAlignment(units: units, normalized: normalized)
         }
     }
-    func synthesize(_ text: String, voice: FilmVoice) async throws -> SpeechResult {
-        guard voice.valid, voice.id.utf8.count <= 128,
-            voice.id.utf8.allSatisfy({
-                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
-            })
-        else { throw SpeechIssue.parameters }
+    static func payload(_ text: String, voice: FilmVoice) throws -> Data {
+        guard voice.valid, Self.validID(voice.id) else { throw SpeechIssue.parameters }
+        let level = voice.model == "eleven_v3" ? (voice.stability * 2).rounded() / 2 : voice.stability
+        var settings: [String: Any] = ["stability": level, "similarity_boost": voice.similarity]
+        if !voice.model.hasPrefix("eleven_v4") {
+            settings["speed"] = voice.speed
+            settings["style"] = voice.style
+            settings["use_speaker_boost"] = voice.speakerBoost
+        }
         let body: [String: Any] = [
             "text": text, "model_id": voice.model,
-            "voice_settings": ["stability": voice.stability, "similarity_boost": voice.similarity],
+            "voice_settings": settings,
         ]
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+
+    func synthesize(_ text: String, voice: FilmVoice) async throws -> SpeechResult {
+        let body = try Self.payload(text, voice: voice)
         let bytes = try await fetch(
             "/v1/text-to-speech/\(voice.id)/with-timestamps",
             query: [.init(name: "output_format", value: Self.format)],
-            json: JSONSerialization.data(withJSONObject: body))
+            json: body)
         struct Audio: Decodable { let audio_base64: Data }
         struct Original: Decodable { let alignment: Times? }
         struct Normalized: Decodable { let normalized_alignment: Times? }

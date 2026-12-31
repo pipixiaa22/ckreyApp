@@ -55,6 +55,12 @@
                         }
                         return
                     }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
+                        try await checkShapeTools(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        NSApp.terminate(nil)
+                        return
+                    }
                     if ProcessInfo.processInfo.environment["MANGA_POLISH_CHECK"] == "1" {
                         try await checkPolish(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))

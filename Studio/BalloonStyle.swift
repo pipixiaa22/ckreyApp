@@ -104,22 +104,52 @@ extension Studio {
     }
 }
 
-struct BubbleShelf: Codable {
-    struct Slot: Codable, Identifiable {
+struct BubbleShelf: Codable, Equatable {
+    struct Slot: Codable, Identifiable, Equatable {
         var id = UUID()
         var name: String
         var look: Balloon
     }
     var slots = [Slot]()
-    var defaultID: UUID?
-    var defaultLook: Balloon? { slots.first { $0.id == defaultID }?.look }
+    var defaultID: UUID? {
+        didSet { if defaultID != nil { creation = nil } }
+    }
+    private(set) var creation: BubbleCreation?
+    var defaultSlot: Slot? { slots.first { $0.id == defaultID } }
+    var defaultLook: Balloon? {
+        if let preset = defaultSlot { return preset.look }
+        guard let creation else { return nil }
+        // Compatible snapshot for builds that only know the old default key.
+        var result = creation.make(in: CGRect(x: 0, y: 0, width: 1080, height: 1080))
+        result.ink_seed = 1.8
+        return result
+    }
+    var hasDefault: Bool { defaultSlot != nil || creation != nil }
+    var defaultChoice: String? { defaultSlot?.look.choice ?? creation?.choice }
+    var defaultSummary: String { defaultSlot?.name ?? (creation ?? BubbleCreation()).summary }
     private static let key = "studio-bubble-presets"
+
+    mutating func setCreation(_ value: BubbleCreation) {
+        guard value.valid else { return }
+        defaultID = nil
+        creation = value == BubbleCreation() ? nil : value
+    }
+
+    func makeBubble(_ explicitChoice: String? = nil, in canvas: CGRect) -> Balloon {
+        if let explicitChoice { return Balloon.make(style: explicitChoice, canvas: canvas) }
+        if let preset = defaultSlot { return Balloon.make(style: nil, canvas: canvas, preset: preset.look) }
+        return (creation ?? BubbleCreation()).make(in: canvas)
+    }
 
     static func load(_ preferences: UserDefaults) -> BubbleShelf {
         if let data = preferences.data(forKey: key),
-           let shelf = try? JSONDecoder().decode(Self.self, from: data), shelf.slots.count <= 6,
+           var shelf = try? JSONDecoder().decode(Self.self, from: data), shelf.slots.count <= 6,
            Set(shelf.slots.map(\.id)).count == shelf.slots.count,
-           shelf.slots.allSatisfy({ $0.look.valid && $0.look.inset == nil }) { return shelf }
+           shelf.slots.allSatisfy({ $0.look.valid && $0.look.inset == nil }) {
+            if shelf.defaultSlot == nil { shelf.defaultID = nil }
+            if shelf.defaultID != nil || shelf.creation?.valid == false { shelf.creation = nil }
+            return shelf
+        }
         var shelf = BubbleShelf()
         if let data = preferences.data(forKey: "bubble-default"),
            let old = try? JSONDecoder().decode(Balloon.self, from: data), old.valid {

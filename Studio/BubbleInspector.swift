@@ -3,84 +3,9 @@ import SwiftUI
 
 struct ShapeInspector: View {
     @ObservedObject var studio: Studio
-    @State private var pinnedChoice: String?
-    private let columns = 4
-    private let rowHeight: CGFloat = 50
-    private let rowGap: CGFloat = 6
-
-    // Preserve the collapsed rows when expanding, including a selected
-    // uncommon shape. Choosing an extra style must not reorder an open grid.
-    private var favorites: [Int] {
-        var list = [0, 20, 14, 10, 6, 8, 16, 17]
-        let choice = studio.allBubbleShapes ? pinnedChoice : studio.current?.bubble.choice
-        if let choice, let i = Balloon.choices.firstIndex(of: choice), !list.contains(i) {
-            list[7] = i
-        }
-        return list
-    }
-
-    private func grid(_ styles: [Int]) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: rowGap) {
-            ForEach(styles, id: \.self) { i in
-                let key = Balloon.choices[i]
-                let selected = studio.current?.bubble.choice == key
-                Button {
-                    studio.setStyle(key)
-                } label: {
-                    VStack(spacing: 3) {
-                        ShapeGlyph(style: key).frame(height: 28)
-                        Text(key == "info" ? "信息框" : Balloon.choiceLabels[i]).font(.caption).lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }.padding(.vertical, 3)
-                        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-                        .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.84))
-                        .background(
-                            selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.047),
-                            in: RoundedRectangle(cornerRadius: 8)
-                        )
-                        .overlay {
-                            if selected {
-                                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.7))
-                            }
-                        }
-                }.buttonStyle(PressStyle(hover: .tile(8))).help(Balloon.choiceLabels[i])
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .studioAnimation(value: selected)
-            }
-        }
-    }
-
     var body: some View {
         let item = studio.current
-        let common = favorites
-        let extra = Balloon.choices.indices.filter { !common.contains($0) }
-        let extraRows = (extra.count + columns - 1) / columns
-        let expanded = studio.allBubbleShapes
-        SectionBox(item == nil ? "添加气泡" : "气泡形状", compact: true) {
-            VStack(spacing: 0) {
-                grid(common)
-                grid(extra)
-                    .padding(.top, rowGap)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(height: expanded ? CGFloat(extraRows) * (rowHeight + rowGap) : 0, alignment: .top)
-                    .clipped()
-                    .disabled(!expanded)
-                    .allowsHitTesting(expanded)
-                    .accessibilityHidden(!expanded)
-            }
-            HStack {
-                Button(expanded ? "收起样式" : "全部 \(Balloon.choices.count) 种样式") {
-                    if !expanded { pinnedChoice = item?.bubble.choice }
-                    studio.allBubbleShapes.toggle()
-                }
-                Spacer()
-                if studio.canCopyStyle {
-                    Button("复制样式") { studio.copyBalloonStyle() }.help(studio.shortcuts.help(.copyStyle))
-                    Button("粘贴样式") { studio.pasteBalloonStyle() }
-                        .disabled(!studio.canPasteStyle).help(studio.shortcuts.help(.pasteStyle))
-                }
-            }.controlSize(.small)
-        }
+        BubbleShapePicker(studio: studio)
         if let item, item.kind == .bubble {
             let b = item.bubble
             SectionBox("填充与描边", compact: true) {
@@ -122,7 +47,7 @@ struct ShapeInspector: View {
                             set: { value in
                                 studio.editBubble("更换尾巴") { $0.setTailShape(value) }
                             }), keys: Balloon.tailShapes,
-                        labels: ["三角", "弧形", "细线", "思考圆点", "无尾巴", "贝塞尔小尾巴"])
+                        labels: Balloon.tailLabels)
                     if b.tailVisible && b.tail_shape != "dots" {
                         ValueRow(
                             "尾巴宽度", studio.field(\.bubble.tail_width, 40), 6...max(200, CGFloat(b.tail_width)),
@@ -144,7 +69,7 @@ struct ShapeInspector: View {
                                         $0.tail_position = v
                                         $0.setTails($0.tail_count, reset: true)
                                     }
-                                }), keys: Balloon.directions, labels: ["左上", "上", "右上", "右", "右下", "下", "左下", "左"])
+                                }), keys: Balloon.directions, labels: Balloon.directionLabels)
                         if b.tail_shape == "bezier" {
                             CurveInspector(studio: studio, balloon: b)
                         } else {

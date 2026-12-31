@@ -64,8 +64,8 @@ extension StudioCanvas {
                     }
                 }
                 let styles = menu.branch("更改气泡形状")
-                for (i, key) in Balloon.choices.enumerated() {
-                    styles.action(Balloon.choiceLabels[i], checked: b.choice == key) { m.setStyle(key) }
+                for key in m.bubbleOrder.keys {
+                    styles.action(Balloon.choiceLabel(key), checked: b.choice == key) { m.setStyle(key) }
                 }
                 let presets = menu.branch("文字预设")
                 for (i, name) in Balloon.textPresets.enumerated() {
@@ -146,7 +146,7 @@ extension StudioCanvas {
         }
         if case .layer = selection { return menu }
         if menu.numberOfItems > 0 { menu.addItem(.separator()) }
-        menu.action("添加对白气泡") { m.addBubble(at: p, type: true) }
+        menu.action(m.bubbleShelf.hasDefault ? "添加默认气泡" : "添加对白气泡") { m.addBubble(at: p, type: true) }
         menu.action("添加内心气泡") { m.addBubble("thought", at: p, type: true) }
         menu.action("添加人物信息框") { m.addBubble("info", at: p) }
         menu.action("添加文字") { m.addBubble("text", at: p) }

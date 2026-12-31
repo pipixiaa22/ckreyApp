@@ -57,8 +57,21 @@ struct FilmVoice: Codable, Equatable {
     var model: String
     var stability = 0.5
     var similarity = 0.75
+    var speed: Double?
+    var style: Double?
+    var speakerBoost: Bool?
+    var usesTags: Bool { model == "eleven_v3" || model == "eleven_v4" }
     var valid: Bool {
         !id.isEmpty && !model.isEmpty && (0...1).contains(stability) && (0...1).contains(similarity)
+            && (0.7...1.2).contains(speed ?? 1) && (0...1).contains(style ?? 0)
+    }
+
+    mutating func use(_ value: SpeechModel) {
+        model = value.id
+        if !value.supportsSpeed { speed = nil }
+        if !value.supportsSpeed || value.can_use_style != true { style = nil }
+        if !value.supportsSpeed || value.can_use_speaker_boost != true { speakerBoost = nil }
+        if model == "eleven_v3" { stability = (stability * 2).rounded() / 2 }
     }
 }
 
@@ -109,6 +122,7 @@ struct FilmTake: Codable, Equatable, Identifiable {
     var voice: FilmVoice?
     var requestKey: String?
     var alignment: AssetRef?
+    var createdAt: Date?
     var length: Int { clips.reduce(0) { $0 + $1.length } }
     var refs: Set<AssetRef> {
         var result = Set(clips.map { $0.source.ref })

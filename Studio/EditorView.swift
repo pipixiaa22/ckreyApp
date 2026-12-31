@@ -148,8 +148,11 @@ struct ToolRail: View {
                     rule
                     tool(.bubble, "气泡", "bubble.left", selected == .bubble, track: annotation)
                         .contextMenu {
+                            if studio.bubbleShelf.hasDefault { Button("添加默认气泡") { studio.addBubble() } }
                             Button("添加对白气泡") { studio.addBubble("oval") }
                             Button("添加内心气泡") { studio.addBubble("thought") }
+                            Divider()
+                            Button("设置默认气泡…") { studio.showSettings(.bubbles) }
                         }
                     tool(.info, "信息框", "person.text.rectangle", selected == .info, track: annotation)
                     tool(.text, "文字", "character.textbox", selected == .text, track: annotation)

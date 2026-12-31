@@ -3,12 +3,14 @@ import Foundation
 /// URLProtocol intercepts the real adapter for every host. No keys or paid
 /// calls are required. Any unexpected request fails the test instead of
 /// falling back to another transport.
-private final class FilmMockHTTP: URLProtocol, @unchecked Sendable {
+final class FilmMockHTTP: URLProtocol, @unchecked Sendable {
     struct Response {
         var path: String
         var code = 200
         var body = "{}"
         var delay = 0.0
+        var bytes: Data?
+        var preview = false
     }
     private static let lock = NSLock()
     private static var steps = [Response]()
@@ -27,9 +29,11 @@ private final class FilmMockHTTP: URLProtocol, @unchecked Sendable {
             Self.received.append(request)
             return Self.steps.isEmpty ? nil : Self.steps.removeFirst()
         }
-        guard let url = request.url, url.host == "api.elevenlabs.io", let step, step.path == url.path,
-            request.value(forHTTPHeaderField: "xi-api-key") == "isolated-mock"
+        guard let url = request.url, let step, step.path == url.path,
+            url.host == (step.preview ? "samples.example" : "api.elevenlabs.io"),
+            request.value(forHTTPHeaderField: "xi-api-key") == (step.preview ? nil : "isolated-mock")
         else {
+            print("Unexpected speech request", request.url?.path ?? "-", "expected", step?.path ?? "-")
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
@@ -42,7 +46,7 @@ private final class FilmMockHTTP: URLProtocol, @unchecked Sendable {
             url: url, statusCode: step.code, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json", "Retry-After": "1"])!
         client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(step.body.utf8))
+        client?.urlProtocol(self, didLoad: step.bytes ?? Data(step.body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -155,13 +159,17 @@ extension Checks {
         )
 
         let studio = Studio(library: lib, preferences: UserDefaults(suiteName: "com.example.film.\(UUID())")!)
+        let account = SpeechAccount(url: root.appendingPathComponent("test-account/catalog")) { _ in speech }
+        studio.speechAccount = account
+        FilmMockHTTP.script([
+            Stub(path: "/v2/voices", body: #"{"voices":[{"voice_id":"voice-1","name":"示例"}],"has_more":false}"#),
+            Stub(path: "/v1/models", body: String(decoding: try JSONEncoder().encode(models), as: UTF8.self)),
+        ])
+        try await account.connect("isolated-mock", remember: false)
         let page = try FilmFixture.page(number: 3, words: ["等一下。", "等一下。", "等一下。"], store: lib.assets)
         studio.enter(Project(name: "测试后到结果"), Publication(pages: [page]), ResourceSet())
         studio.startFilm()
         guard let work = studio.filmSession else { throw StudioError("测试工作台创建失败") }
-        work.service = speech
-        work.models = models
-        work.voices = voices
         let role = FilmRole(name: "示例", voice: voice)
         work.edit("角色") { draft in
             draft.roles = [role]
@@ -188,5 +196,6 @@ extension Checks {
         work.player.stopAudition()
         studio.returnToComic()
         print("✓ 本地试音缓存、批量去重、排除静默、后到结果保留为候选、工程不含鉴权材料")
+        try await speechStudio(root, audio: audio, json: json)
     }
 }

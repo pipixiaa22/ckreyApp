@@ -81,6 +81,7 @@ enum Destination: Equatable {
     @Published var project: Project?
     @Published var showingFilm = false
     var filmSession: FilmWorkspace?
+    lazy var speechAccount = SpeechAccount()
     private(set) var revision: UInt64 = 0
     @Published private(set) var publication = Publication() {
         didSet { revision &+= 1 }
@@ -122,6 +123,9 @@ enum Destination: Equatable {
     var pastePanels = [UUID: Int]()
     @Published var styleClipboard: BalloonStyle?
     @Published var allBubbleShapes = false
+    @Published var bubbleOrder: BubbleShapeOrder {
+        didSet { if bubbleOrder != oldValue { bubbleOrder.persist(preferences) } }
+    }
     @Published var bubbleShelf: BubbleShelf {
         didSet { bubbleShelf.persist(preferences) }
     }
@@ -201,6 +205,7 @@ enum Destination: Equatable {
     init(library: Library, preferences: UserDefaults = .standard) {
         self.library = library
         self.preferences = preferences
+        bubbleOrder = BubbleShapeOrder(preferences: preferences)
         bubbleShelf = BubbleShelf.load(preferences)
         shortcuts = Shortcuts(preferences: preferences)
         refresh()
@@ -320,21 +325,22 @@ enum Destination: Equatable {
         sheet = .settings(pane)
     }
 
-    func applySettings(_ bindings: Shortcuts, location: Library.Location?) {
+    func applySettings(_ bindings: Shortcuts, location: Library.Location?, bubbles: BubbleShelf? = nil) {
         guard busy == nil else { return }
-        func applyBindings() {
+        func applyPreferences() {
+            if let bubbles, bubbles != bubbleShelf { bubbleShelf = bubbles }
             if shortcuts != bindings {
                 shortcuts = bindings
                 bindings.store(in: preferences)
             }
         }
         guard let location, location.root.path != library.root.resolvingSymlinksInPath().path else {
-            applyBindings()
+            applyPreferences()
             sheet = nil
             canvas?.focus()
             return
         }
-        guard readyToSwitch({ self.applySettings(bindings, location: location) }) else { return }
+        guard readyToSwitch({ self.applySettings(bindings, location: location, bubbles: bubbles) }) else { return }
         let current = library
         sheet = nil
         run(
@@ -353,7 +359,7 @@ enum Destination: Equatable {
             self.filter = .all
             self.legacyCount = target.root == Library.standardRoot ? (try? target.legacyCount()) ?? 0 : 0
             target.rememberLocation(in: self.preferences)
-            applyBindings()
+            applyPreferences()
             self.status = location.existing ? "已切换项目库" : "项目库已复制并切换，原库保留在原位置"
         }
     }

@@ -276,12 +276,28 @@ private final class FilmPagePainter {
         var dirty = rect
         if let previous = lastKey, !needsFullComposite {
             dirty = .null
+            var changingBody = false
             for i in key.indices where previous[i] != key[i] {
-                dirty = dirty.union(previous[i].body == key[i].body ? regions[i].ink : regions[i].layer)
+                let body = previous[i].body != key[i].body
+                changingBody = changingBody || body
+                dirty = dirty.union(body ? regions[i].layer : regions[i].ink)
             }
             if dirty.isEmpty {
                 lastKey = key
                 return false
+            }
+            // Quartz can round curve coverage differently when a fade's clip
+            // slices through a neighbouring outline. Include visible neighbours
+            // in the repaint, retaining the small ink-only path between fades.
+            if changingBody {
+                for pass in 0..<4 {
+                    let before = dirty
+                    for i in key.indices where key[i].body > 0 && regions[i].layer.intersects(dirty) {
+                        dirty = dirty.union(regions[i].layer)
+                    }
+                    if dirty == before || dirty == rect { break }
+                    if pass == 3 { dirty = rect }
+                }
             }
         }
         lastImage = nil

@@ -3,8 +3,11 @@ import SwiftUI
 
 struct FilmRolesSheet: View {
     @ObservedObject var work: FilmWorkspace
-    @State private var key = ""
-    @State private var keep = true
+    @ObservedObject var account: SpeechAccount
+    init(work: FilmWorkspace) {
+        self.work = work
+        self.account = work.account
+    }
     @State private var roleID: UUID?
     @State private var name = ""
     @State private var voiceID = ""
@@ -14,7 +17,6 @@ struct FilmRolesSheet: View {
     @State private var similarity = 75.0
     @State private var search = ""
     @State private var chinese = true
-    @State private var loading = false
     @State private var showError = ""
     @State private var status = ""
     @State private var request: Task<Void, Never>?
@@ -22,7 +24,7 @@ struct FilmRolesSheet: View {
     private var role: FilmRole? { work.draft.roles.first { $0.id == roleID } }
     private var models: [SpeechModel] { work.models.filter { !chinese || $0.chinese } }
     private var voices: [SpeechVoice] {
-        work.voices.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        work.voices.filter { $0.matches(search) }
     }
     private var chosen: SpeechVoice? { work.voices.first { $0.id == voiceID } }
     private var targetIDs: Set<UUID> { work.checked.isEmpty ? Set([work.cueID].compactMap { $0 }) : work.checked }
@@ -33,13 +35,7 @@ struct FilmRolesSheet: View {
                 Text("角色与音色").font(.title2.bold())
                 Spacer()
                 if work.service != nil {
-                    Label("已连接 ElevenLabs", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    Button("断开并删除密钥") {
-                        work.disconnect()
-                        voiceID = ""
-                        modelID = ""
-                        key = ""
-                    }.disabled(work.voiceTaskLabel != nil)
+                    SpeechAccountMenu(work: work, account: account)
                 }
             }
             HStack(alignment: .top, spacing: 16) {
@@ -76,7 +72,7 @@ struct FilmRolesSheet: View {
                 }.frame(width: 232)
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
-                    if work.service == nil { connection } else { options }
+                    if work.service == nil { SpeechConnectView(account: account) } else { options }
                 }.frame(width: 336, alignment: .leading)
             }.frame(height: 401, alignment: .top)
             if !showError.isEmpty {
@@ -86,16 +82,23 @@ struct FilmRolesSheet: View {
             }
             Divider()
             HStack {
-                if loading || work.loading { ProgressView().controlSize(.small) }
+                if account.loading || work.loading { ProgressView().controlSize(.small) }
+                Button {
+                    work.openSpeech()
+                } label: {
+                    Label("文本转语音", systemImage: "waveform")
+                }
+                .disabled(work.running || account.loading)
                 Spacer()
                 Button("完成") { work.panel = nil }.keyboardShortcut(.cancelAction)
             }
         }.padding(22)
-            .onAppear { chooseRole(work.cue?.role ?? work.draft.roles.first?.id) }
-            .onDisappear {
-                request?.cancel()
-                key = ""
+            .task {
+                chooseRole(work.cue?.role ?? work.draft.roles.first?.id)
+                await account.restore()
             }
+            .onChange(of: account.catalog) { _, _ in chooseRole(roleID) }
+            .onDisappear { request?.cancel() }
     }
 
     private func roleCard(_ value: FilmRole) -> some View {
@@ -139,33 +142,6 @@ struct FilmRolesSheet: View {
         }
     }
 
-    private var connection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("ElevenLabs 个人账号", systemImage: "waveform").font(.headline)
-            Text("连接只读取音色和模型。生成前会展示待发送的朗读稿，对齐时还需发送选定录音。").fixedSize(horizontal: false, vertical: true)
-            SecureField("个人 API 密钥", text: $key).textFieldStyle(.roundedBorder)
-            Toggle("存入此 Mac 的钥匙串", isOn: $keep)
-            HStack {
-                Button("连接") { connect() }.buttonStyle(.borderedProminent).disabled(loading || key.isEmpty)
-                Button("使用已保存的密钥") {
-                    key = ""
-                    connect()
-                }.disabled(loading)
-            }
-            HStack {
-                Link("管理 ElevenLabs 密钥", destination: URL(string: "https://elevenlabs.io/app/settings/api-keys")!)
-                Spacer()
-                Button("删除本机密钥") {
-                    if work.studio?.confirm("从钥匙串删除个人密钥？", "已制作的录音和草稿会保留。", action: "删除密钥") == true {
-                        work.disconnect()
-                        key = ""
-                    }
-                }.controlSize(.small).disabled(loading)
-            }
-            Text("密钥不会写入作品、浏览器或日志。无需账号也能导入录音、手动同步和导出。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(14).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-    }
     private var options: some View {
         VStack(alignment: .leading, spacing: 9) {
             Picker("用于", selection: $focusSingle) {
@@ -210,7 +186,9 @@ struct FilmRolesSheet: View {
         roleID = id
         let previous = work.draft.roles.first { $0.id == id }?.voice
         voiceID = previous?.id ?? ""
-        modelID = previous?.model ?? models.first?.id ?? ""
+        modelID =
+            models.first { $0.id == previous?.model }?.id ?? models.first { $0.id == account.catalog?.preferred?.id }?
+            .id ?? models.first?.id ?? ""
         stability = (previous?.stability ?? 0.5) * 100
         similarity = (previous?.similarity ?? 0.75) * 100
         focusSingle = id == nil
@@ -225,9 +203,16 @@ struct FilmRolesSheet: View {
     }
     private func apply(review: Bool) {
         guard let voice = chosen, models.contains(where: { $0.id == modelID }) else { return }
-        let selection = FilmVoice(
+        var selection = FilmVoice(
             id: voice.id, name: voice.name, model: modelID,
             stability: stability / 100, similarity: similarity / 100)
+        let previous = focusSingle ? work.cue.flatMap(work.draft.voice) : role?.voice
+        if let previous, previous.model == modelID {
+            selection.speed = previous.speed
+            selection.style = previous.style
+            selection.speakerBoost = previous.speakerBoost
+        }
+        if let model = models.first(where: { $0.id == modelID }) { selection.use(model) }
         if focusSingle, let id = work.cueID {
             work.editCue(id, "单句指定音色") { $0.voice = selection }
         } else if let roleID {
@@ -249,62 +234,17 @@ struct FilmRolesSheet: View {
         }
         status = "已选用 \(voice.name)。"
     }
-    private func connect() {
-        loading = true
-        showError = ""
-        request = Task {
-            defer { loading = false }
-            do {
-                try await work.connect(key, remember: keep)
-                key = ""
-                chooseRole(roleID)
-                status = "已读取 \(work.voices.count) 个音色与 \(work.models.count) 个合成模型。"
-            } catch is CancellationError {} catch { showError = error.localizedDescription }
-        }
-    }
     private func preview(_ voice: SpeechVoice) {
-        guard let url = voice.preview_url, url.scheme == "https" else { return }
+        guard let client = work.service else { return }
         request?.cancel()
         request = Task {
             do {
-                let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
+                let data = try await client.preview(voice)
                 try Task.checkCancellation()
-                guard response.url?.scheme == "https", data.count <= 16 * 1024 * 1024 else { throw SpeechIssue.invalid }
+                guard client === work.service else { return }
                 try work.player.sample(data)
             } catch is CancellationError {} catch { showError = "该音色暂时没有可用的试听样本。" }
         }
-    }
-}
-
-struct FilmGenerateSheet: View {
-    @ObservedObject var work: FilmWorkspace
-    var body: some View {
-        let outgoing = work.jobs.filter { work.reusable($0) == nil }
-        VStack(alignment: .leading, spacing: 14) {
-            Text("确认生成配音").font(.title2.bold())
-            Text(
-                "共 \(work.jobs.count) 句 · 复用 \(work.jobs.count - outgoing.count) 句 · 发送 \(outgoing.reduce(0) { $0 + $1.characters }) 个字符"
-            )
-            List(work.jobs) { job in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(job.roleName).bold()
-                        Text(job.voice.name + " · " + job.voice.model)
-                        Spacer()
-                        Text(work.reusable(job) == nil ? "\(job.chunks.count) 次请求" : "本地复用").foregroundStyle(.secondary)
-                    }
-                    Text(job.reading).textSelection(.enabled)
-                }.padding(.vertical, 5)
-            }.frame(height: 230)
-            Text("将向 ElevenLabs 发送列表中的待合成朗读稿和音色设置。试音、重配可能收费，实际费用和数据留存以服务商账号为准。重试前请先检查结果未知的请求。")
-                .fixedSize(horizontal: false, vertical: true).font(.callout)
-            HStack {
-                Button("取消") { work.panel = nil }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(outgoing.isEmpty ? "复用录音" : "确认发送并生成") { work.startQueue() }
-                    .buttonStyle(.borderedProminent)
-            }
-        }.padding(22).frame(width: 594)
     }
 }
 

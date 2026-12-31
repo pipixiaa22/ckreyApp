@@ -8,6 +8,15 @@
             async throws
         {
             let root = studio.library.root
+            let catalogURL = root.appendingPathComponent("mock-speech/catalog")
+            studio.speechAccount = SpeechAccount(
+                url: catalogURL,
+                keys: .init(read: { "ui-test-only" }, save: { _ in throw SpeechIssue.access }, delete: {})
+            ) { key in
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [DebugSpeechHTTP.self]
+                return ElevenSpeech(key: key, configuration: config)
+            }
             if StudioMotion.testReduced { NSApp.appearance = NSAppearance(named: .aqua) }
             func require(_ ok: Bool, _ message: String) throws {
                 if !ok { throw StudioError("视频窗口验证失败 · " + message) }
@@ -87,7 +96,8 @@
             if let shot = work.shot { work.player.seek(shot.end - 3200) }
             try await capture("film-timeline")
             for (panel, name) in [
-                (FilmPanel.roles, "roles"), (.scene, "scene"), (.sync, "sync"), (.music, "music"),
+                (FilmPanel.roles, "roles"), (.speech, "speech-connect"), (.scene, "scene"), (.sync, "sync"),
+                (.music, "music"),
                 (.pages, "pages"), (.overview, "overview"), (.export, "export"),
             ] {
                 work.panel = panel
@@ -104,10 +114,132 @@
             guard let project = studio.project else { throw StudioError("项目已关闭") }
             let saved = try studio.library.load(project.id)
             try require(saved == entered && saved.wireFormat == 4, "重开草稿")
+            let voices = ["林澄", "顾遥", "旅人", "守塔人"].enumerated().map { index, name in
+                SpeechVoice(
+                    voice_id: "local-\(index)", name: name, preview_url: nil,
+                    category: index < 2 ? "cloned" : "premade", labels: ["language": "zh"])
+            }
+            let models = [
+                SpeechModel(
+                    model_id: "eleven_v3", name: "Eleven v3", can_do_text_to_speech: true,
+                    maximum_text_length_per_request: 5000, languages: [.init(language_id: "zh")]),
+                SpeechModel(
+                    model_id: "eleven_multilingual_v2", name: "Eleven Multilingual v2",
+                    can_do_text_to_speech: true, maximum_text_length_per_request: 10000,
+                    languages: [.init(language_id: "zh")],
+                    can_use_style: true, can_use_speaker_boost: true),
+            ]
+            try SpeechCatalogCache(url: catalogURL).save(
+                SpeechCatalog(voices: voices, models: models, updated: Date()),
+                using: SpeechCatalogCache.secret(for: "ui-test-only"))
+            work.edit("测试语气标签") { draft in
+                for (i, line) in draft.cues.enumerated() {
+                    draft.edit(line.id) {
+                        let v = voices[i % 2]
+                        $0.voice = FilmVoice(id: v.id, name: v.name, model: models[0].id)
+                        if i < 2 { $0.pronunciation = (i == 0 ? "[whispers] " : "[hesitates] [softly] ") + line.text }
+                    }
+                }
+            }
+            let beforeSpeech = studio.publication
+            work.openSpeech()
+            try await wait { window.attachedSheet != nil && work.account.cached }
+            try await capture("film-speech")
+            try require(work.voices == voices && work.models == models && studio.publication == beforeSpeech, "读取缓存无编辑")
+            guard let sheet = window.attachedSheet else { throw StudioError("文本转语音未打开") }
+            let bounds = sheet.frame.size
+            let right = bounds.width - (bounds.width > 1200 ? 334 : 302)
+            try await pointer(sheet, from: CGPoint(x: right + 84, y: bounds.height - 83))
+            try await capture("film-speech-history")
+            try await pointer(sheet, from: CGPoint(x: right + 34, y: bounds.height - 83))
+            try await pointer(sheet, from: CGPoint(x: right - 64, y: 56))
+            try await wait { sheet.attachedSheet != nil }
+            try await capture("film-speech-review")
+            if let review = sheet.attachedSheet {
+                try await pointer(review, from: CGPoint(x: 47, y: 42))
+                try await wait { sheet.attachedSheet == nil }
+            }
+            try require(studio.publication == beforeSpeech && work.queue == nil, "取消生成不应发起请求或写入")
+            try await pointer(sheet, from: CGPoint(x: right - 64, y: 56))
+            try await wait { sheet.attachedSheet != nil }
+            if let review = sheet.attachedSheet {
+                try await pointer(review, from: CGPoint(x: review.frame.width - 68, y: 42))
+            }
+            try await wait { work.queue == nil && work.lines.allSatisfy { $0.active != nil } }
+            try await capture("film-speech-applied")
+            try require(
+                work.lines[0].take?.voice?.id == "local-0" && work.lines[1].take?.voice?.id == "local-1",
+                "不同分镜的音色与录音须一一对应")
+            try await pointer(sheet, from: CGPoint(x: bounds.width - 33, y: bounds.height - 26))
+            try await wait { window.attachedSheet == nil }
+            try require(work.plan?.sounds.count == 4, "文本转语音应用时间线")
+            studio.undo()
+            work.sync()
+            try require(studio.publication == beforeSpeech, "一次撤销批量生成")
+            studio.undo()
+            work.sync()
+            try require(studio.publication == entered, "撤销示例音色")
+            try require(await studio.save(), "等待测试草稿保存")
+            window.setContentSize(.init(width: 980, height: 650))
+            work.openSpeech()
+            try await wait { window.attachedSheet != nil }
+            try await capture("film-speech-compact")
+            if let compact = window.attachedSheet {
+                let size = compact.frame.size
+                try require(size.width <= window.frame.width && size.height <= window.frame.height, "紧凑配音界面超出窗口")
+                try await pointer(compact, from: CGPoint(x: 30, y: size.height - 27))
+                try await capture("film-speech-compact-pages")
+                try await pointer(compact, from: CGPoint(x: 238, y: size.height - 185))
+                guard let input = compact.firstResponder as? NSTextView, !input.isFieldEditor else {
+                    throw StudioError("朗读稿未进入编辑")
+                }
+                let text = input.string
+                let height = input.frame.height
+                input.insertText("新的读音\n换行\n", replacementRange: NSRange(location: 0, length: 0))
+                input.breakUndoCoalescing()
+                try await Task.sleep(for: .milliseconds(250))
+                try require(
+                    input.string.hasPrefix("新的读音") && input.frame.height > height + 25
+                        && studio.publication == entered, "编辑朗读稿与多行自适应")
+                if let undo = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: compact.windowNumber,
+                    context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6)
+                {
+                    NSApp.postEvent(undo, atStart: false)
+                }
+                try await Task.sleep(for: .milliseconds(250))
+                try require(input.string == text && studio.publication == entered, "撤销本句文字不应改变工程")
+                try await pointer(compact, from: CGPoint(x: 58, y: size.height - 121))
+                try await wait { compact.attachedSheet != nil }
+                try await capture("film-speech-import")
+                if let picker = compact.attachedSheet {
+                    try await pointer(picker, from: CGPoint(x: 45, y: 36))
+                    try await wait { compact.attachedSheet == nil }
+                }
+                let existing = Set(NSApp.windows.map(\.windowNumber))
+                try await pointer(compact, from: CGPoint(x: 236, y: size.height - 127))
+                let fresh = NSApp.windows.filter { $0.isVisible && !existing.contains($0.windowNumber) }
+                guard let popup = fresh.first(where: { $0.frame.width > 300 && $0.frame.height > 300 })
+                else { throw StudioError("未打开音色选择器") }
+                try await pointer(popup, from: CGPoint(x: 93, y: popup.frame.height - 162))
+                try await capture("film-speech-voice-selected")
+                try await pointer(compact, from: CGPoint(x: size.width - 188, y: size.height - 291))
+                try await pointer(compact, from: CGPoint(x: size.width - 30, y: size.height - 27))
+            }
+            try await wait { window.attachedSheet == nil }
+            try require(work.lines.prefix(2).allSatisfy { $0.voice?.id == "local-0" }, "批量补全未分配的音色")
+            try require(work.lines.suffix(2).allSatisfy { $0.voice == nil }, "不得更改未勾选的录音")
+            studio.undo()
+            work.sync()
+            try require(studio.publication == entered, "撤销批量音色")
+            try require(await studio.save(), "等待配音测试保存")
             studio.returnToComic()
             try await wait { studio.canvas?.window != nil && !studio.loadingPage }
             try require(studio.publication.pages == original.pages, "改变了漫画")
-            print("✓ Film workbench · resize, cue click, drag cancel, reorder, single undo, scene order, split balloon, roles, undo, playback, v4, return to canvas")
+            print(
+                "✓ Film workbench · resize, cue click, drag cancel, reorder, single undo, scene order, split balloon, roles, undo, playback, v4, return to canvas"
+            )
         }
 
         // Exercise the same hover modifier as the editor without moving the system cursor.
@@ -153,12 +285,16 @@
             let now = ProcessInfo.processInfo.systemUptime
             for i in 0..<(steps + 1) * clicks {
                 let step = i % (steps + 1)
-                let type: NSEvent.EventType = step == 0 ? .leftMouseDown : (step == steps ? .leftMouseUp : .leftMouseDragged)
+                let type: NSEvent.EventType =
+                    step == 0 ? .leftMouseDown : (step == steps ? .leftMouseUp : .leftMouseDragged)
                 let point = from + ((to ?? from) - from) * (CGFloat(step) / CGFloat(steps))
-                guard let event = NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: [], timestamp: now + Double(i) / 60,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 31, clickCount: i / (steps + 1) + 1, pressure: 1
-                ) else { throw StudioError("无法创建剪辑台鼠标事件") }
+                guard
+                    let event = NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: now + Double(i) / 60,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 31,
+                        clickCount: i / (steps + 1) + 1, pressure: 1
+                    )
+                else { throw StudioError("无法创建剪辑台鼠标事件") }
                 NSApp.postEvent(event, atStart: false)
             }
             try await Task.sleep(for: .milliseconds(300))
@@ -177,5 +313,25 @@
             for i in 0..<2 { samples.floatChannelData![i].initialize(repeating: 0, count: 55000) }
             try output.write(from: samples)
         }
+    }
+    private final class DebugSpeechHTTP: URLProtocol, @unchecked Sendable {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            guard let url = request.url, url.host == "api.elevenlabs.io",
+                url.path.hasPrefix("/v1/text-to-speech/local-"), url.path.hasSuffix("/with-timestamps"),
+                let root = ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"],
+                let data = try? Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent("试音.wav")),
+                let body = try? JSONEncoder().encode(["audio_base64": data]),
+                let reply = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+            else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
     }
 #endif

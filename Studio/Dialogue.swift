@@ -255,7 +255,7 @@ extension Studio {
     func insertDialogue(_ text: String, new: Bool) -> Bool {
         let previous = revision
         if new {
-            var bubble = Balloon.make(style: "oval", canvas: doc.rect)
+            var bubble = bubbleShelf.makeBubble(in: doc.rect)
             bubble.setText(text)
             let element = Element(.bubble(bubble), at: doc.rect.center).expandedText(in: doc.rect)
             add(element, name: "插入对白气泡", openTab: false)

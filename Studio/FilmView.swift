@@ -36,7 +36,12 @@ struct FilmView: View {
                 case .scene: FilmSceneSheet(work: work)
                 case .music: FilmMusicSheet(work: work)
                 case .roles: FilmRolesSheet(work: work)
-                case .generate: FilmGenerateSheet(work: work)
+                case .speech: FilmSpeechStudio(work: work)
+                case .generate:
+                    if let batch = work.speechBatch {
+                        FilmSpeechReview(batch: batch, confirm: { work.startQueue(batch, replaceExisting: $0) },
+                            replaceExisting: false)
+                    }
                 case .assign: FilmAssignSheet(work: work)
                 case .sync: FilmSyncSheet(work: work)
                 case .split: FilmSplitSheet(work: work)
@@ -51,6 +56,18 @@ struct FilmView: View {
         .onAppear {
             if monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak work = work] event in
+                    if work?.panel == .speech, event.window?.sheetParent != nil,
+                        event.keyCode == 6, event.modifierFlags.contains(.command),
+                        event.modifierFlags.intersection([.control, .option]).isEmpty
+                    {
+                        // The main app replaces AppKit's Undo command with project
+                        // history. Keep text edits local while the sheet is open.
+                        if let text = event.window?.firstResponder as? NSTextView, text.isEditable {
+                            if event.modifierFlags.contains(.shift) { text.undoManager?.redo() }
+                            else { text.undoManager?.undo() }
+                        }
+                        return nil
+                    }
                     guard let work, work.studio?.showingFilm == true, work.panel == nil, work.studio?.sheet == nil,
                         event.window?.isKeyWindow == true, event.window?.sheetParent == nil,
                         !(event.window?.firstResponder is NSTextView),
