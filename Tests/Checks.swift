@@ -24,6 +24,10 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
             try await filmExample(root)
             return
         }
+        if CommandLine.arguments.contains("--film-frame-cache") {
+            try await filmFrameStress(root)
+            return
+        }
         if CommandLine.arguments.contains("--film-only") {
             try await filmChecks(root)
             return

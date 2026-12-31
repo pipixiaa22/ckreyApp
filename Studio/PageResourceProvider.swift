@@ -4,6 +4,7 @@ import ImageIO
 
 enum ResourcePurpose: Hashable {
     case editing, thumbnail, cover, singleCover, preview, output
+    case film(Int)
     var maximum: Int? {
         switch self {
         case .editing, .output: nil
@@ -11,12 +12,13 @@ enum ResourcePurpose: Hashable {
         case .cover: 640
         case .singleCover: 1024
         case .preview: 1600
+        case .film(let edge): edge
         }
     }
     var priority: Int {
         switch self {
         case .editing: 4
-        case .output, .preview: 3
+        case .output, .preview, .film: 3
         case .singleCover, .cover: 2
         case .thumbnail: 1
         }
@@ -54,6 +56,7 @@ final class ImageMemory: @unchecked Sendable {
         }
     }
     private let images = NSCache<NSString, Box>()
+    private let backgrounds = NSCache<NSString, Box>()
     private let previews = NSCache<NSString, Box>()
     private let pressure = DispatchSource.makeMemoryPressureSource(
         eventMask: [.normal, .warning, .critical], queue: .global(qos: .utility))
@@ -64,7 +67,9 @@ final class ImageMemory: @unchecked Sendable {
     init() {
         images.totalCostLimit = 80 * 1024 * 1024
         images.countLimit = 12
-        previews.totalCostLimit = 16 * 1024 * 1024
+        backgrounds.totalCostLimit = 16 * 1024 * 1024
+        backgrounds.countLimit = 2
+        previews.totalCostLimit = 64 * 1024 * 1024
         previews.countLimit = 64
         pressure.setEventHandler { [weak self] in
             guard let self else { return }
@@ -73,34 +78,36 @@ final class ImageMemory: @unchecked Sendable {
         pressure.resume()
     }
     deinit { pressure.cancel() }
+    static let purge = Notification.Name("MangaStudio.purgeDecodedImages")
     func handlePressure(_ high: Bool) {
         lock.withLock { constrained = high }
         if high {
             images.removeAllObjects()
             previews.removeAllObjects()
+            backgrounds.removeAllObjects()
+            NotificationCenter.default.post(name: Self.purge, object: self)
             Filters.shared.clear()
         }
     }
-    /// Only the two most recent window backgrounds share the existing
-    /// preview budget. Going back one page can reuse the prior draw.
+    /// Window-sized backgrounds cannot evict cover and film proxies.
     func prepare(_ request: CanvasBackground, source: SourceImage) {
         guard canPrefetch, !Task.isCancelled, let version = source.version,
             let image = try? request.render(source), !Task.isCancelled, canPrefetch
         else { return }
         let small = SourceImage(image: image, version: version, previewOnly: true)
-        if let last = previews.object(forKey: "canvas"), last.background?.page != request.page {
-            previews.removeObject(forKey: "canvas")
-            previews.setObject(
+        if let last = backgrounds.object(forKey: "canvas"), last.background?.page != request.page {
+            backgrounds.removeObject(forKey: "canvas")
+            backgrounds.setObject(
                 last, forKey: "previous-canvas",
                 cost: last.source.image.bytesPerRow * last.source.image.height)
         }
-        previews.setObject(
+        backgrounds.setObject(
             Box(small, background: request), forKey: "canvas",
             cost: image.bytesPerRow * image.height)
     }
     func background(_ request: CanvasBackground, version: String) -> CGImage? {
         for key: NSString in ["canvas", "previous-canvas"] {
-            if let cached = previews.object(forKey: key), cached.background == request,
+            if let cached = backgrounds.object(forKey: key), cached.background == request,
                 cached.source.version == version
             {
                 return cached.source.image
@@ -290,9 +297,9 @@ struct PageResourceProvider: Sendable {
         }
         return result
     }
-    func resources(for page: PublicationPage, number: Int, purpose: ResourcePurpose, cache: Bool = true) async throws
-        -> ResourceSet
-    {
+    func resources(
+        for page: PublicationPage, number: Int, purpose: ResourcePurpose, cache: Bool = true, speculative: Bool = false
+    ) async throws -> ResourceSet {
         let refs = purpose == .editing ? page.artwork.refs : page.artwork.visibleRefs
         var result = ResourceSet()
         var remaining = refs.makeIterator()
@@ -301,7 +308,7 @@ struct PageResourceProvider: Sendable {
                 group.addTask {
                     do {
                         try Task.checkCancellation()
-                        let source = try await load(ref, purpose, cache: cache)
+                        let source = try await load(ref, purpose, cache: cache, speculative: speculative)
                         try Task.checkCancellation()
                         return (ref, source)
                     } catch is CancellationError { throw CancellationError() } catch {

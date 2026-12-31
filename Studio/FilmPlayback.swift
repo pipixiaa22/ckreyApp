@@ -12,6 +12,121 @@ private actor PreviewMix {
     }
 }
 
+/// Prepared off the main thread, then controlled only by the main actor.
+private final class FilmAudioGraph: @unchecked Sendable {
+    let engine = AVAudioEngine()
+    let node = AVAudioPlayerNode()
+    let format: AVAudioFormat
+
+    init() throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else {
+            throw StudioError("无法初始化播放设备。")
+        }
+        self.format = format
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        try Task.checkCancellation()
+        try engine.start()
+    }
+    // Scheduling is nonblocking. Awaiting playback here would starve the next block.
+    func enqueue(_ buffer: AVAudioPCMBuffer) {
+        node.scheduleBuffer(buffer, completionHandler: nil)
+    }
+    deinit { engine.stop() }
+}
+
+/// One output graph per workbench. A new transport, audition or calibration
+/// range invalidates suspended schedulers before reusing the same node.
+@MainActor final class FilmAudioOutput {
+    private var pending: Task<FilmAudioGraph, Error>?
+    private var graph: FilmAudioGraph?
+    private var session = 0
+    private var start = 0
+    private var end = 0
+
+    func prewarm() {
+        guard pending == nil, graph == nil else { return }
+        pending = Task.detached(priority: .userInitiated) { try FilmAudioGraph() }
+    }
+
+    func stop() {
+        session += 1
+        if let node = graph?.node, node.isPlaying { node.stop() }
+    }
+
+    func close() {
+        stop()
+        pending?.cancel()
+        pending = nil
+        graph?.engine.stop()
+        graph = nil
+    }
+
+    var position: Int? {
+        guard let node = graph?.node, node.isPlaying,
+              let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render) else { return nil }
+        return min(end, start + max(0, Int(time.sampleTime)))
+    }
+
+    func play(_ range: Range<Int>, read: (Int, Int) async throws -> [Float], tick: (Int) -> Void) async throws {
+        try Task.checkCancellation()
+        guard !range.isEmpty else { return }
+        stop()
+        let id = session
+        defer { if id == session { stop() } }
+        if graph?.engine.isRunning == false { graph = nil }
+        prewarm()
+        if let pending {
+            defer { if id == session { self.pending = nil } }
+            let prepared = try await pending.value
+            guard id == session else { throw CancellationError() }
+            graph = prepared
+        }
+        guard let graph else { throw StudioError("无法启动播放设备。") }
+        start = range.lowerBound
+        end = range.upperBound
+        var queued = start
+        func schedule(_ block: Int) async throws {
+            let n = min(block, range.upperBound - queued)
+            let samples = try await read(queued, n)
+            try Task.checkCancellation()
+            guard id == session else { throw CancellationError() }
+            guard samples.count == 2 * n,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: graph.format, frameCapacity: AVAudioFrameCount(n)),
+                  let channels = buffer.floatChannelData else { throw StudioError("播放缓冲不足。") }
+            buffer.frameLength = AVAudioFrameCount(n)
+            for i in 0..<n {
+                channels[0][i] = samples[i * 2]
+                channels[1][i] = samples[i * 2 + 1]
+            }
+            graph.enqueue(buffer)
+            queued += n
+        }
+        // Start with 43 ms of audio; fill the remaining runway while playing.
+        try await schedule(2048)
+        guard graph.engine.isRunning else { throw StudioError("播放设备已断开，请检查音频输出设置。") }
+        graph.node.play()
+        var last = start
+        var lastTick = ProcessInfo.processInfo.systemUptime
+        while id == session {
+            try Task.checkCancellation()
+            if let time = position, time != last {
+                last = time
+                lastTick = ProcessInfo.processInfo.systemUptime
+                if time >= end { return }
+                tick(time)
+            }
+            while queued < min(end, last + 16384) { try await schedule(4096) }
+            if ProcessInfo.processInfo.systemUptime - lastTick > 2 {
+                throw StudioError("播放设备未响应，请检查音频输出设置。")
+            }
+            try await Task.sleep(for: .milliseconds(9))
+        }
+        throw CancellationError()
+    }
+}
+
 @MainActor final class FilmPlayback: ObservableObject {
     @Published private(set) var head = 0
     @Published private(set) var image: CGImage?
@@ -25,14 +140,13 @@ private actor PreviewMix {
     @Published var error: String?
     @Published var looping = false
     private var plan: FilmPlan?
-    private var frames: FilmFrames?
+    private(set) var frames: FilmFrames?
     private var mix: PreviewMix?
     private var generation = UUID()
     private var playback: Task<Void, Never>?
     private var painter: Task<Void, Never>?
     private var requested: Int?
-    private var engine: AVAudioEngine?
-    private var node: AVAudioPlayerNode?
+    let audio = FilmAudioOutput()
     private var audition: AVAudioPlayer?
     private var auditionTask: Task<Void, Never>?
     private var auditionToken = UUID()
@@ -44,10 +158,12 @@ private actor PreviewMix {
         self.plan = plan
         frames = FilmFrames(plan: plan, store: store, preview: true, space: FilmFrames.videoSpace)
         mix = PreviewMix(plan: plan, store: store)
+        if plan.hasSound { audio.prewarm() }
         seek(sample)
     }
     func reset(keepingPreview: Bool = false) {
         if !keepingPreview {
+            audio.close()
             placeholder = nil
         } else if let image, let plan, let imageScene {
             placeholder = (imageScene, plan.size, image)
@@ -68,11 +184,8 @@ private actor PreviewMix {
     }
     func pause() {
         playback?.cancel()
+        if playback != nil { audio.stop() }
         playback = nil
-        node?.stop()
-        engine?.stop()
-        node = nil
-        engine = nil
         playing = false
     }
     func seek(_ time: Int) {
@@ -90,25 +203,29 @@ private actor PreviewMix {
         let next = head / FilmClock.frame * FilmClock.frame
         if requested == next { return }
         requested = next
-        guard painter == nil else { return }
+        // During playback keep the device clock moving and coalesce ticks.
+        // A scrub, in contrast, cancels decode immediately and invalidates
+        // both the result and error paths of the superseded request.
+        if playing && painter != nil { return }
+        painter?.cancel()
+        generation = UUID()
         let token = generation
         painter = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             defer { if self.generation == token { self.painter = nil } }
             do {
                 while let position = self.requested, token == self.generation {
-                    self.requested = nil
                     let frame = try await frames.image(at: position)
                     try Task.checkCancellation()
                     guard token == self.generation else { return }
-                    if self.playing || self.requested == nil {
-                        self.placeholder = nil
-                        self.imageScene = plan.shots[plan.shotIndex(at: position)].scene.id
-                        self.image = frame
-                    }
+                    self.placeholder = nil
+                    self.imageScene = plan.shots[plan.shotIndex(at: position)].scene.id
+                    self.image = frame
+                    if self.requested == position { return }
                 }
             } catch is CancellationError {} catch {
                 if token == self.generation {
+                    self.requested = nil
                     self.error = error.localizedDescription
                     self.pause()
                 }
@@ -132,6 +249,7 @@ private actor PreviewMix {
             guard let self else { return }
             do {
                 repeat {
+                    try Task.checkCancellation()
                     if plan.hasSound {
                         try await self.playWithSound(range, mix: mix)
                     } else {
@@ -156,69 +274,18 @@ private actor PreviewMix {
         }
     }
     private func playWithSound(_ range: Range<Int>, mix: PreviewMix) async throws {
-        let engine = AVAudioEngine()
-        let node = AVAudioPlayerNode()
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else {
-            throw StudioError("无法初始化播放设备。")
-        }
-        self.node = node
-        self.engine = engine
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-        defer {
-            node.stop()
-            engine.stop()
-        }
-        var queued = range.lowerBound
-        func schedule(until end: Int) async throws {
-            while queued < min(end, range.upperBound) {
-                let n = min(4096, range.upperBound - queued)
-                let samples = try await mix.samples(queued, n, solo: solo)
-                try Task.checkCancellation()
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)),
-                    let channels = buffer.floatChannelData
-                else { throw StudioError("播放缓冲不足。") }
-                buffer.frameLength = AVAudioFrameCount(n)
-                for i in 0..<n {
-                    channels[0][i] = samples[i * 2]
-                    channels[1][i] = samples[i * 2 + 1]
-                }
-                enqueue(buffer, on: node)
-                queued += n
-            }
-        }
-        try await schedule(until: range.lowerBound + 16384)
-        node.play()
-        var last = -1
-        var lastTick = ProcessInfo.processInfo.systemUptime
-        while true {
-            try Task.checkCancellation()
-            if let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render) {
-                let position = range.lowerBound + Int(time.sampleTime)
-                if position >= range.upperBound { break }
-                if position != last {
-                    lastTick = ProcessInfo.processInfo.systemUptime
-                    if position / FilmClock.frame != last / FilmClock.frame { show(position) }
-                    last = position
-                }
-                try await schedule(until: position + 16384)
-            }
-            if ProcessInfo.processInfo.systemUptime - lastTick > 2 {
-                throw StudioError("播放设备未响应，请检查音频输出设置。")
-            }
-            try await Task.sleep(for: .milliseconds(9))
+        show(range.lowerBound)
+        try await audio.play(range) { at, n in
+            try await mix.samples(at, n, solo: self.solo)
+        } tick: { position in
+            if position / FilmClock.frame != self.head / FilmClock.frame { self.show(position) }
         }
     }
 
-    /// Enqueue without waiting for the device to consume the first buffer.
-    private func enqueue(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
-        player.scheduleBuffer(buffer, completionHandler: nil)
-    }
     func stopAudition() {
         auditionToken = UUID()
         auditionTask?.cancel()
+        if auditionTask != nil { audio.stop() }
         auditionTask = nil
         audition?.stop()
         audition = nil
@@ -233,28 +300,19 @@ private actor PreviewMix {
         stopAudition()
         playingTake = take.id
         let token = auditionToken
-        auditionTask = Task { [weak self] in
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
-            defer { try? FileManager.default.removeItem(at: file) }
+        let source = FilmClipSamples(take.clips, store: store)
+        auditionTask = Task { [weak self, audio] in
             do {
-                let task = Task.detached { try FilmAudio.writeWAV(take.clips, from: store, to: file) }
-                try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: {
-                    task.cancel()
+                try await audio.play(0..<take.length, read: { try await source.samples(at: $0, count: $1) },
+                                     tick: { _ in })
+            } catch {
+                if self?.auditionToken == token && !(error is CancellationError) {
+                    self?.error = error.localizedDescription
                 }
-                try Task.checkCancellation()
-                guard let self, self.auditionToken == token else { return }
-                let player = try AVAudioPlayer(contentsOf: file)
-                self.audition = player
-                guard player.play() else { throw StudioError("无法播放这段配音。") }
-                while player.isPlaying { try await Task.sleep(for: .milliseconds(100)) }
-                if self.auditionToken == token { self.stopAudition() }
-            } catch is CancellationError {} catch {
-                if let self, self.auditionToken == token {
-                    self.stopAudition()
-                    self.error = error.localizedDescription
-                }
+            }
+            if let self, self.auditionToken == token {
+                self.playingTake = nil
+                self.auditionTask = nil
             }
         }
     }

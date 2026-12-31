@@ -116,7 +116,7 @@ private final class FilmPagePainter {
     }
     let shot: FilmPlan.Shot
     let size: CGSize
-    let render: Renderer
+    private var render: Renderer
     let rect: CGRect
     let placement: CGRect
     let space: CGColorSpace
@@ -127,7 +127,7 @@ private final class FilmPagePainter {
     private var surface: CGContext?
     private var metalSurface: FilmMetal.Surface?
     private var needsFullComposite = false
-    private var regions = [(layer: CGRect, ink: CGRect)]()
+    private var regions = [CGRect]()
 
     init(shot: FilmPlan.Shot, renderer: Renderer, size: CGSize, space: CGColorSpace) throws {
         self.shot = shot
@@ -146,42 +146,37 @@ private final class FilmPagePainter {
                 if let id = target.layer, let item = art.element(.layer(id)) {
                     animated[id, default: []].append(index)
                     let b = item.bubble
-                    // Quartz sizes a transparency group and its blur kernel
-                    // using the active clip. A smaller clip can change pixels
-                    // at the seam, especially after rotation. Keep the full
-                    // composite for any page with this kind of dynamic layer.
-                    if b.shadow.enabled || item.pose.opacity < 1 || !b.usesNewLayout {
+                    // Shadows, decorative accents and legacy typesetting
+                    // can extend beyond a path's bounds. Use the full clip.
+                    if b.shadow.enabled || item.pose.opacity < 1 || !b.usesNewLayout
+                        || !b.accents.isEmpty || b.line_bars {
                         needsFullComposite = true
+                        regions.append(rect)
+                        continue
                     }
-                    // Unbounded legacy fit text can overhang its box. Use a
-                    // full repaint for those cases instead of clipping it.
-                    let whole = b.usesNewLayout ? shot.scene.map(item.visualBounds, art: art, size: size) : rect
-                    let pad =
-                        b.shadow.enabled
-                        ? renderer.scale * CGFloat(2 * b.shadow.blur + abs(b.shadow.offset_x) + abs(b.shadow.offset_y))
-                        : 0
-                    let layer = whole.padded(4 + pad).integral.intersection(rect)
-                    var ink = layer
-                    if b.usesNewLayout, !b.line_bars {
-                        let content = Lettering.composed(b, lobe: target.lobe).ink
-                        if !content.isNull {
-                            ink = shot.scene.map(content.applying(item.pose.transform), art: art, size: size)
-                                .padded(4 + pad).integral.intersection(rect)
-                        }
+                    // Include the actual tail and every lobe, even when only
+                    // one lobe changes. The canvas handle halo is much larger.
+                    let outline = BalloonPaths.shared.outline(b)
+                    var local = outline.boundingBoxOfPath.padded(b.border_width + 3)
+                    for lobe in b.textBoxes.indices where !b.string(lobe).isEmpty {
+                        let text = Lettering.composed(b, lobe: lobe).ink
+                        if !text.isNull { local = local.union(text.padded(3)) }
                     }
-                    regions.append((layer, ink))
+                    let bounds = shot.scene.map(local.applying(item.pose.transform), art: art, size: size)
+                    regions.append(bounds.padded(4).integral.intersection(rect))
                 } else {
                     captions.append(index)
-                    regions.append((rect, rect))
+                    regions.append(rect)
                 }
             } else {
-                regions.append((.null, .null))
+                regions.append(.null)
             }
         }
         var first = 0
         while first < art.layers.count && animated[art.layers[first].id] == nil && captions.isEmpty { first += 1 }
         // Image filters, panel masks and redactions are sampled once, with
         // the same underlying media and layer indices as the canvas.
+        try Task.checkCancellation()
         let background = try Raster.make(size, space: space) { c in
             c.fill(rect, color: (art.page?.style.page_color ?? "#ff101114").ink)
             placed(c) {
@@ -189,6 +184,7 @@ private final class FilmPagePainter {
                 drawLayers(0..<first, in: c)
             }
         }
+        try Task.checkCancellation()
         bands.append(.raster(background))
         cachedBytes = background.bytesPerRow * background.height
         if !captions.isEmpty { bands.append(.captions(captions)) }
@@ -200,6 +196,26 @@ private final class FilmPagePainter {
             start = i + 1
         }
         try appendStatic(start..<art.layers.count)
+        // All static media was flattened into bands. Do not pin proxy
+        // decodes in the painter cache as well as in the resource cache.
+        if !bands.contains(where: { if case .layers = $0 { return true }; return false }) {
+            let insets = Set(art.layers.compactMap { animated[$0.id] == nil ? nil : $0.bubble.inset })
+            let kept = ResourceSet(values: renderer.sources.values.filter { insets.contains($0.key) })
+            render = Renderer(doc: art, sources: kept, previewEdge: renderer.previewEdge, scale: renderer.scale)
+        }
+    }
+
+    var cost: Int {
+        let media = render.sources.values.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+        let movies = render.frames.values.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+        return cachedBytes + media + movies + (surface.map { $0.bytesPerRow * $0.height } ?? 0)
+    }
+
+    var hasComposite: Bool { surface != nil }
+    func discardComposite() {
+        surface = nil
+        lastImage = nil
+        lastKey = nil
     }
 
     private func placed(_ c: CGContext, _ body: () -> Void) {
@@ -217,9 +233,12 @@ private final class FilmPagePainter {
     }
     private func appendStatic(_ range: Range<Int>) throws {
         guard !range.isEmpty else { return }
+        try Task.checkCancellation()
         // Limit extra surfaces by bytes even for a book with hundreds of
         // interleaved layers. Overflow bands stay as vector display lists.
         guard cachedBytes + Int(size.width * size.height * 4) <= 48 * 1024 * 1024 else {
+            // Uncached vector bands can cross an arbitrary dirty boundary.
+            needsFullComposite = true
             bands.append(.layers(range))
             return
         }
@@ -277,12 +296,21 @@ private final class FilmPagePainter {
         if let previous = lastKey, !needsFullComposite {
             dirty = .null
             for i in key.indices where previous[i] != key[i] {
-                dirty = dirty.union(previous[i].body == key[i].body ? regions[i].ink : regions[i].layer)
+                dirty = dirty.union(regions[i])
             }
             if dirty.isEmpty {
                 lastKey = key
                 return false
             }
+            // A union can reach another balloon, including one whose key
+            // didn't change. Never cut through its antialiased outline.
+            var previousRect: CGRect
+            repeat {
+                previousRect = dirty
+                for i in key.indices where regions[i].intersects(dirty) {
+                    dirty = dirty.union(regions[i])
+                }
+            } while dirty != rect && dirty != previousRect
         }
         lastImage = nil
         c.saved {
@@ -294,14 +322,119 @@ private final class FilmPagePainter {
                 case .layers(let range): placed(c) { drawLayers(range, in: c) }
                 case .captions(let ids): placed(c) { renderer(for: ids, key: key).drawMeme(c) }
                 case .animated(let index, let ids):
-                    guard ids.contains(where: { regions[$0].layer.intersects(dirty) }) else { continue }
+                    guard let first = ids.first else { continue }
+                    let bounds = regions[first]
+                    guard needsFullComposite || bounds.intersects(dirty) else { continue }
                     let r = renderer(for: ids, key: key)
-                    if r.filmOpacity > 0 { placed(c) { r.drawLayer(render.doc.layers[index], index, c) } }
+                    if r.filmOpacity > 0 {
+                        // Quartz derives transparency-group dimensions from
+                        // the clip. Give fades and half-lit glyphs exactly
+                        // the same device-space clip on cold and warm draws.
+                        c.saved {
+                            if !needsFullComposite { c.clip(to: bounds) }
+                            placed(c) { r.drawLayer(render.doc.layers[index], index, c) }
+                        }
+                    }
                 }
             }
         }
         lastKey = key
         return true
+    }
+}
+
+/// An idle painter owns only static bands and any required insets.
+/// The active shot may keep its mutable surface for incremental drawing.
+private final class FilmPreviewCache: @unchecked Sendable {
+    static let limit = 48 * 1024 * 1024
+    private struct Entry {
+        let index: Int
+        let painter: FilmPagePainter
+        var bytes: Int
+    }
+    private let lock = NSLock()
+    private var entries = [Entry]()
+    private var bytes = 0
+    private var warmer: Task<Void, Never>?
+    private var upcoming: Int?
+    private var observation: NSObjectProtocol?
+    private let memory: ImageMemory
+
+    init(_ memory: ImageMemory) {
+        self.memory = memory
+        observation = NotificationCenter.default.addObserver(forName: ImageMemory.purge, object: nil, queue: nil) {
+            [weak self] note in
+            guard let self, note.object as? ImageMemory === self.memory else { return }
+            self.clear()
+        }
+    }
+    deinit { if let observation { NotificationCenter.default.removeObserver(observation) } }
+
+    func clear() {
+        lock.withLock {
+            warmer?.cancel()
+            warmer = nil
+            upcoming = nil
+            entries.removeAll()
+            bytes = 0
+        }
+    }
+
+    // Initially fill spare capacity. On longer films retain the original
+    // one-second lookahead as the playhead leaves the initial window.
+    func startWarming(next: Int?, _ work: @escaping @Sendable (_ rolling: Bool) async -> Void) {
+        lock.withLock {
+            guard memory.canPrefetch else { return }
+            let rolling = warmer != nil
+            if rolling {
+                guard let next, upcoming != next, !entries.contains(where: { $0.index == next }) else { return }
+                warmer?.cancel()
+            }
+            upcoming = next
+            warmer = Task.detached(priority: .utility) { await work(rolling) }
+        }
+    }
+    func waitForWarmup() async {
+        let task = lock.withLock { warmer }
+        await task?.value
+    }
+
+    var usage: (count: Int, bytes: Int) { lock.withLock { (entries.count, bytes) } }
+    func contains(_ index: Int) -> Bool { lock.withLock { entries.contains { $0.index == index } } }
+
+    // Take exclusive ownership while drawing. Neither the background warmer
+    // nor a pressure notification can mutate an in-flight surface.
+    func take(_ index: Int) -> FilmPagePainter? {
+        lock.withLock {
+            guard let i = entries.firstIndex(where: { $0.index == index }) else { return nil }
+            bytes -= entries[i].bytes
+            return entries.remove(at: i).painter
+        }
+    }
+
+    enum Use { case display, upcoming, speculative }
+    func insert(_ painter: FilmPagePainter, at index: Int, use: Use) {
+        let cost = painter.cost
+        guard cost <= Self.limit else { return }
+        lock.withLock {
+            guard memory.canPrefetch, !Task.isCancelled else { return }
+            if let i = entries.firstIndex(where: { $0.index == index }) {
+                if use != .display { return }
+                bytes -= entries.remove(at: i).bytes
+            }
+            if use == .speculative && bytes + cost > Self.limit { return }
+            if use == .display {
+                for i in entries.indices where entries[i].painter.hasComposite {
+                    let old = entries[i].bytes
+                    entries[i].painter.discardComposite()
+                    entries[i].bytes = entries[i].painter.cost
+                    bytes -= old - entries[i].bytes
+                }
+            }
+            while bytes + cost > Self.limit { bytes -= entries.removeFirst().bytes }
+            entries.append(Entry(index: index, painter: painter, bytes: cost))
+            bytes += cost
+        }
     }
 }
 
@@ -340,6 +473,8 @@ final class FilmFrames {
     let provider: PageResourceProvider
     let preview: Bool
     let metrics = FilmRenderMetrics()
+    private let cache: FilmPreviewCache?
+    var previewUsage: (count: Int, bytes: Int) { cache?.usage ?? (0, 0) }
     private var current: (Int, FilmPagePainter)?
     private var ahead: (Int, Task<FilmPagePainter, Error>)?
     init(plan: FilmPlan, store: AssetStore, preview: Bool, space: CGColorSpace = Raster.rgb) {
@@ -347,19 +482,25 @@ final class FilmFrames {
         self.plan = plan
         self.provider = PageResourceProvider(store: store)
         self.preview = preview
+        cache = preview ? FilmPreviewCache(store.decoded) : nil
     }
-    deinit { ahead?.1.cancel() }
+    deinit {
+        ahead?.1.cancel()
+        cache?.clear()
+    }
+    func waitForWarmup() async { await cache?.waitForWarmup() }
     private static func prepare(
         _ shot: FilmPlan.Shot, provider: PageResourceProvider, size: CGSize, preview: Bool,
-        metrics: FilmRenderMetrics? = nil, space: CGColorSpace = Raster.rgb
+        metrics: FilmRenderMetrics? = nil, space: CGColorSpace = Raster.rgb, speculative: Bool = false
     )
         async throws -> FilmPagePainter
     {
         let started = ProcessInfo.processInfo.systemUptime
+        let edge = preview ? Int(size.long.rounded(.up)) : 0
         let bank = try await provider.resources(
-            for: shot.page, number: shot.number, purpose: preview ? .preview : .output)
+            for: shot.page, number: shot.number, purpose: preview ? .film(edge) : .output, speculative: speculative)
         if !preview { try bank.requireOriginals(for: shot.page.artwork) }
-        var renderer = Renderer(doc: shot.page.artwork, sources: bank, previewEdge: preview ? 1600 : 0)
+        var renderer = Renderer(doc: shot.page.artwork, sources: bank, previewEdge: edge)
         for element in renderer.doc.videos {
             guard let info = bank.movie(element.media.video) else { throw StudioError("视频静帧不可用") }
             let timeline = Timeline(element.media, info)
@@ -372,6 +513,51 @@ final class FilmFrames {
         defer { metrics?.add(\.setup, since: setup) }
         return try autoreleasepool { try FilmPagePainter(shot: shot, renderer: renderer, size: size, space: space) }
     }
+    /// Start alongside the requested page, never await the lookahead from
+    /// the display path. The shared decoder gives user requests priority.
+    private func warmPreview(after first: Int, at time: Int, cache: FilmPreviewCache) {
+        let minimum = Int(plan.size.width * plan.size.height) * 4
+        let count = min(plan.shots.count, FilmPreviewCache.limit / max(1, minimum) - 1)
+        guard count > 1 else { return }
+        let remaining = plan.shots[first].end - time
+        let next = (0...FilmClock.rate).contains(remaining) && first + 1 < plan.shots.count ? first + 1 : nil
+        cache.startWarming(next: next) { [plan, provider, space, metrics, weak cache] rolling in
+            await withTaskGroup(of: Void.self) { group in
+                for offset in 1..<(rolling ? 2 : count) {
+                    if offset > 2 { await group.next() }
+                    guard !Task.isCancelled, provider.store.decoded.canPrefetch, let cache,
+                          rolling || cache.usage.bytes + minimum <= FilmPreviewCache.limit else { break }
+                    let index = (first + offset) % plan.shots.count
+                    group.addTask {
+                        guard !cache.contains(index), !Task.isCancelled else { return }
+                        if let painter = try? await Self.prepare(plan.shots[index], provider: provider, size: plan.size,
+                                preview: true, metrics: metrics, space: space, speculative: true) {
+                            cache.insert(painter, at: index, use: rolling ? .upcoming : .speculative)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func previewImage(_ index: Int, at time: Int, cache: FilmPreviewCache) async throws -> CGImage {
+        try Task.checkCancellation()
+        let painter: FilmPagePainter
+        if let hit = cache.take(index) {
+            painter = hit
+        } else {
+            painter = try await Self.prepare(plan.shots[index], provider: provider, size: plan.size,
+                                            preview: true, metrics: metrics, space: space)
+        }
+        try Task.checkCancellation()
+        let start = ProcessInfo.processInfo.systemUptime
+        defer { metrics.add(\.composition, since: start) }
+        let image = try autoreleasepool { try painter.image(at: time) }
+        cache.insert(painter, at: index, use: .display)
+        try Task.checkCancellation()
+        return image
+    }
+
     private func preload(_ index: Int) {
         guard ahead?.0 != index, plan.shots.indices.contains(index) else { return }
         ahead?.1.cancel()
@@ -450,6 +636,18 @@ final class FilmFrames {
     }
 
     func image(at sample: Int) async throws -> CGImage {
+        if let cache {
+            try Task.checkCancellation()
+            let time = sample.bounded(0, plan.duration - 1)
+            let index = plan.shotIndex(at: time)
+            let shot = plan.shots[index]
+            warmPreview(after: index, at: time, cache: cache)
+            let page = try await previewImage(index, at: min(time, shot.end - 1), cache: cache)
+            guard time >= shot.end, index + 1 < plan.shots.count else { return page }
+            let next = try await previewImage(index + 1, at: shot.next - 1, cache: cache)
+            let amount = CGFloat(time - shot.end) / CGFloat(max(1, shot.transitionDuration))
+            return try composite(page, next, shot: shot, amount: amount)
+        }
         let input = try await inputs(at: sample)
         let start = ProcessInfo.processInfo.systemUptime
         defer { metrics.add(\.composition, since: start) }
@@ -457,20 +655,23 @@ final class FilmFrames {
             let a = try input.page.image(at: input.time)
             guard let next = input.next else { return a }
             let shot = input.page.shot
-            let amount = input.amount
             let b = try next.image(at: shot.next - 1)
-            return try Raster.make(plan.size, space: space) { c in
-                c.interpolationQuality = .none
-                let rect = CGRect(origin: .zero, size: plan.size)
-                if shot.scene.transition == .black {
-                    c.fill(rect, color: "#ff000000".ink)
-                    c.setAlpha(abs(2 * amount - 1))
-                    c.picture(amount < 0.5 ? a : b, in: rect)
-                } else {
-                    c.picture(a, in: rect)
-                    c.setAlpha(amount)
-                    c.picture(b, in: rect)
-                }
+            return try composite(a, b, shot: shot, amount: input.amount)
+        }
+    }
+
+    private func composite(_ a: CGImage, _ b: CGImage, shot: FilmPlan.Shot, amount: CGFloat) throws -> CGImage {
+        return try Raster.make(plan.size, space: space) { c in
+            c.interpolationQuality = .none
+            let rect = CGRect(origin: .zero, size: plan.size)
+            if shot.scene.transition == .black {
+                c.fill(rect, color: "#ff000000".ink)
+                c.setAlpha(abs(2 * amount - 1))
+                c.picture(amount < 0.5 ? a : b, in: rect)
+            } else {
+                c.picture(a, in: rect)
+                c.setAlpha(amount)
+                c.picture(b, in: rect)
             }
         }
     }

@@ -26,6 +26,17 @@ extension Checks {
         let out = try FilmMixer(whole, store: store).read(at: 33600, count: source.length)
         let direct = try FilmAudioReader(store.url(source.ref)).read(at: 0, count: source.length)
         try check(out == direct, "跨页分段重复或丢失采样")
+        let intervals = [FilmClip(source, from: 1000, to: 7500), FilmClip(source, from: 14880, to: 30000)]
+        let pcm = FilmClipSamples(intervals, store: store)
+        let expected = intervals.flatMap { Array(direct[2 * $0.lower..<2 * $0.upper]) }
+        let across = try await pcm.samples(at: 6100, count: 1600)
+        try check(across == Array(expected[12200..<15400]))
+        let peaks = try await pcm.waveform()
+        let cached = try await pcm.samples(at: 0, count: expected.count / 2)
+        try check(cached == expected && peaks.count == 1200 && peaks.max() == expected.map(abs).max())
+        let long = FilmClipSamples(Array(repeating: FilmClip(source), count: 45), store: store)
+        let tail = try await long.samples(at: 44 * source.length + 234, count: 400)
+        try check(tail == Array(direct[468..<1268]))
         let manual = try FilmRecording.split(
             FilmClip(source), cues: draft.cues, cuts: cuts, alignment: nil, store: store)
         for line in manual { joined.edit(line.id) { $0 = line } }
@@ -93,9 +104,111 @@ extension Checks {
         try check(
             try lib.load(project.id, version: movie) == book && lib.assets.url(source.ref).checkResourceIsReachable())
         print("✓ 连续与跨页录音、裁剪、替换、多段发言、货币与组合字、草稿失效、单页副本、升级和历史引用")
-        try await filmFrameCache(root, book, store: store)
+        try await filmFrameCache(root, seeded(book, round: 0), store: store)
+        try await previewResources(book, store: store)
         try await filmCancellation(root, book, store: store)
         try await filmDelivery(root, book, store: store)
+    }
+
+    private static func previewResources(_ book: Publication, store: AssetStore) async throws {
+        let pages = (0..<16).map { PublicationPage(book.pages[$0 % 2].artwork) }
+        let plan = try FilmPlan(book: Publication(pages: pages), draft: FilmDraft(pages: pages), store: store, edge: 1280)
+        let frames = FilmFrames(plan: plan, store: store, preview: true)
+        let first = try await frames.image(at: 0)
+        await frames.waitForWarmup()
+        let usage = frames.previewUsage
+        try check(usage.count == 12 && usage.bytes <= 48 * 1024 * 1024, "预览缓存预算 \(usage)")
+        let ref = pages[0].artwork.base!.ref!
+        let key = try ResourceKey(store.url(ref), .film(1280))
+        try check(store.decoded.cached(key)?.image.size.long == 1280)
+        let initial = frames.metrics.snapshot.setup
+        for i in [3, 2, 1, 0] { _ = try await frames.image(at: plan.shots[i].start) }
+        try check(frames.metrics.snapshot.setup == initial, "跨镜头返回应复用已合成的底图")
+        for shot in plan.shots {
+            _ = try await frames.image(at: shot.start)
+            try check(frames.previewUsage.bytes <= 48 * 1024 * 1024)
+        }
+        try check(frames.previewUsage.count < pages.count, "超出预算应淘汰旧镜头")
+        store.decoded.handlePressure(true)
+        defer { store.decoded.handlePressure(false) }
+        try check(frames.previewUsage.count == 0 && frames.previewUsage.bytes == 0 && store.decoded.cached(key) == nil)
+        let fresh = try await frames.image(at: 0)
+        try check(try identicalPixels(first, fresh) && frames.previewUsage.count == 0)
+        store.decoded.handlePressure(false)
+        try await rapidSeeks(plan, store: store)
+        print("✓ 1280px 代理、48 MiB 镜头缓存、压力清理、快速定位与退出")
+    }
+
+    @MainActor private static func rapidSeeks(_ plan: FilmPlan, store: AssetStore) async throws {
+        let player = FilmPlayback()
+        player.load(plan, store: store, at: 0)
+        let released = { [weak frames = player.frames] in frames == nil }
+        for i in 1...60 {
+            player.seek(plan.shots[(i * 7) % plan.shots.count].start)
+            await Task.yield()
+        }
+        let target = plan.shots.last!.start + 24 * FilmClock.frame
+        player.seek(target)
+        let reference = try await FilmFrames(plan: plan, store: store, preview: true, space: FilmFrames.videoSpace)
+            .image(at: target / FilmClock.frame * FilmClock.frame)
+        for _ in 0..<300 {
+            if let image = player.image, try identicalPixels(image, reference) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let image = player.image else { throw StudioError("拖动后没有预览") }
+        try check(try player.error == nil && player.head == target && identicalPixels(image, reference))
+        player.seek(0)
+        player.reset()
+        for _ in 0..<100 where !released() { try await Task.sleep(for: .milliseconds(10)) }
+        try check(released() && player.image == nil && player.placeholder == nil, "离开工作台后应释放预览")
+    }
+
+    // Use the same phases on every run, including endpoints, adjacent
+    // representable values and different phases on overlapping outlines.
+    private static func seeded(_ fixture: Publication, round: Int) -> Publication {
+        var book = fixture
+        let boundaries: [CGFloat] = [0, .leastNonzeroMagnitude, 6.28.nextDown, 6.28, .pi.nextUp, .pi.nextDown]
+        var phase = 0
+        for p in book.pages.indices {
+            for i in book.pages[p].artwork.layers.indices {
+                let n = round + phase
+                let value = CGFloat((n * 7919 + 173) % 10007) * 6.28 / 10007
+                book.pages[p].artwork.layers[i].bubble.ink_seed = n < boundaries.count ? boundaries[n] : value
+                phase += 23
+            }
+        }
+        return book
+    }
+
+    static func filmFrameStress(_ root: URL) async throws {
+        let store = try AssetStore(root.appendingPathComponent("film-assets"))
+        let fixture = try FilmFixture.reference(root, store: store)
+        for round in 0..<20 {
+            let book = seeded(fixture, round: round)
+            print("filmFrameCache \(round + 1)/20 seeds \(book.pages[0].artwork.layers.map { $0.bubble.ink_seed })")
+            try await filmFrameCache(root, book, store: store)
+            print("pass \(round + 1)/20 · frame 93 × 2 · 44 comparisons · 0 differing pixels")
+            fflush(stdout)
+        }
+    }
+
+    private static func identicalPixels(_ lhs: CGImage, _ rhs: CGImage) throws -> Bool {
+        guard lhs.width == rhs.width, lhs.height == rhs.height, lhs.bitmapInfo == rhs.bitmapInfo,
+              lhs.bitsPerPixel == 32, rhs.bitsPerPixel == 32,
+              let a = lhs.dataProvider?.data, let b = rhs.dataProvider?.data,
+              let x = CFDataGetBytePtr(a), let y = CFDataGetBytePtr(b) else {
+            throw StudioError("无法逐像素比较合成画面")
+        }
+        for row in 0..<lhs.height {
+            let left = x + row * lhs.bytesPerRow, right = y + row * rhs.bytesPerRow
+            if memcmp(left, right, lhs.width * 4) != 0 {
+                if let i = (0..<(lhs.width * 4)).first(where: { left[$0] != right[$0] }) {
+                    print("pixel (\(i / 4),\(row)) BGRA[\(i % 4)] \(left[i]) vs \(right[i])")
+                }
+                return false
+            }
+        }
+        return true
     }
 
     /// Compare random-access snapshots against a continuing painter. In
@@ -131,7 +244,7 @@ extension Checks {
             for (kind, timeline, source) in [("透明", plan, frames), ("局部", incremental, incrementalFrames)] {
                 let image = try await source.image(at: time)
                 let fresh = try await FilmFrames(plan: timeline, store: store, preview: false).image(at: time)
-                if try image.encoded() != fresh.encoded() {
+                if try !identicalPixels(image, fresh) || image.encoded() != fresh.encoded() {
                     try image.encoded().write(to: root.appendingPathComponent("cached.png"))
                     try fresh.encoded().write(to: root.appendingPathComponent("fresh.png"))
                     throw StudioError("\(kind)重绘与冷渲染不一致，帧 \(n)")

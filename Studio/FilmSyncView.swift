@@ -61,97 +61,87 @@ struct FilmTrimView: View {
     @Published var peaks = [Float]()
     @Published var issue: String?
     @Published var loop = false
-    private var player: AVAudioPlayer?
+    private var source: FilmClipSamples?
+    private weak var output: FilmAudioOutput?
     private var ticker: Task<Void, Never>?
-    private var file: URL?
     private var region: Range<Int>?
     private var token = UUID()
+
     func release() {
         token = UUID()
         stop()
-        player = nil
-        if let file { try? FileManager.default.removeItem(at: file) }
-        file = nil
+        source = nil
+        output = nil
     }
-    func prepare(_ clips: [FilmClip], store: AssetStore) async {
+    func prepare(_ clips: [FilmClip], store: AssetStore, output: FilmAudioOutput) async {
         release()
         head = 0
         issue = nil
         peaks = []
         length = clips.reduce(0) { $0 + $1.length }
         guard length > 0 else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        self.output = output
+        output.prewarm()
         let request = token
-        let job = Task.detached(priority: .userInitiated) {
-            try FilmAudio.writeWAV(clips, from: store, to: url)
-            let file = try FilmAudioReader(url)
-            var result = [Float](repeating: 0, count: 1200)
-            for at in stride(from: 0, to: file.length, by: 16384) {
-                let buffer = try file.read(at: at, count: min(16384, file.length - at))
-                for i in 0..<(buffer.count / 2) {
-                    let bin = (at + i) * result.count / file.length
-                    result[bin] = max(result[bin], abs(buffer[2 * i]), abs(buffer[2 * i + 1]))
-                }
-            }
-            return result
-        }
+        let pcm = FilmClipSamples(clips, store: store)
         do {
-            let waveform = try await withTaskCancellationHandler {
-                try await job.value
-            } onCancel: {
-                job.cancel()
-            }
-            guard !Task.isCancelled, request == token else { throw CancellationError() }
-            let audio = try AVAudioPlayer(contentsOf: url)
-            audio.prepareToPlay()
-            player = audio
-            file = url
+            let waveform = try await pcm.waveform()
+            guard !Task.isCancelled, request == token else { return }
+            source = pcm
             peaks = waveform
         } catch {
-            try? FileManager.default.removeItem(at: url)
             if !Task.isCancelled && request == token { issue = error.localizedDescription }
         }
     }
     func stop() {
         ticker?.cancel()
         ticker = nil
-        player?.pause()
+        if playing {
+            head = current
+            output?.stop()
+        }
         playing = false
     }
     func seek(_ at: Int) {
+        let resume = playing
+        stop()
         head = at.bounded(0, max(0, length - 1))
-        player?.currentTime = FilmClock.seconds(head)
+        if resume { start(region?.contains(head) == true ? region : nil) }
     }
-    var current: Int { player.map { FilmClock.samples($0.currentTime) } ?? head }
+    var current: Int { playing ? output?.position ?? head : head }
     func play(_ selected: Range<Int>? = nil) {
         if playing && selected == nil {
             stop()
             return
         }
-        guard let player else { return }
         stop()
-        region = selected
+        if let selected { head = selected.lowerBound }
+        else if head >= length - 1 { head = 0 }
+        start(selected)
+    }
+    private func start(_ selected: Range<Int>?) {
         let span = selected ?? 0..<length
-        if selected != nil || !span.contains(head) || head >= length - 1 { seek(span.lowerBound) }
-        guard player.play() else {
-            issue = "无法试听录音。"
-            return
-        }
+        guard let output, let source, span.contains(head), span.upperBound <= length else { return }
+        region = selected
         playing = true
         ticker = Task { [weak self] in
-            while !Task.isCancelled, let self {
-                self.head = self.current
-                if self.head >= span.upperBound || !player.isPlaying {
-                    if self.loop {
-                        self.seek(span.lowerBound)
-                        player.play()
-                    } else {
-                        self.stop()
+            do {
+                while let self, !Task.isCancelled {
+                    try await output.play(self.head..<span.upperBound, read: {
+                        try await source.samples(at: $0, count: $1)
+                    }, tick: { self.head = $0 })
+                    try Task.checkCancellation()
+                    if !self.loop {
+                        self.playing = false
                         self.head = span.upperBound
-                        break
+                        return
                     }
+                    self.head = span.lowerBound
                 }
-                try? await Task.sleep(for: .milliseconds(18))
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.playing = false
+                if !(error is CancellationError) { self?.issue = error.localizedDescription }
             }
         }
     }
@@ -336,7 +326,7 @@ struct FilmSyncSheet: View {
             chosenOffset = meaningful(cue).first?.offset ?? 0
             shift = FilmClock.seconds(cue.offset)
             newAlignment = nil
-            await local.prepare(originalClips, store: work.store)
+            await local.prepare(originalClips, store: work.store, output: work.player.audio)
         }
         .alert("向 ElevenLabs 发送本句录音和朗读稿？", isPresented: $question) {
             Button("取消", role: .cancel) {}
@@ -548,7 +538,7 @@ struct FilmSplitSheet: View {
             }
             .task(id: clip) {
                 guard let clip else { return }
-                await local.prepare([clip], store: work.store)
+                await local.prepare([clip], store: work.store, output: work.player.audio)
                 if clip.lower == 0 && clip.upper == clip.source.length { peaks = local.peaks }
             }
             .onDisappear {

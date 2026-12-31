@@ -104,7 +104,7 @@ enum FilmAudio {
     }
 
     /// Export a clean, selected region without any original tags, paths or
-    /// unselected audio. Shared by forced alignment and standalone auditions.
+    /// unselected audio. Only for operations that require a WAV file.
     static func writeWAV(_ clips: [FilmClip], from store: AssetStore, to url: URL) throws {
         var file: ExtAudioFileRef?
         var pcm = FilmAudioReader.format
@@ -150,13 +150,83 @@ enum FilmSolo: String, CaseIterable {
     case music = "配乐"
 }
 
-/// At most two source decoders live at a time. Preview and export call the
-/// same block function, including the limiter and duck envelope.
+/// Confined to the owning mixer or clip actor. Keep music and voice
+/// converters independent even when they point at the same source.
+private final class FilmReaders {
+    private let store: AssetStore
+    private var recent = [(ref: AssetRef, music: Bool, reader: FilmAudioReader)]()
+    init(_ store: AssetStore) { self.store = store }
+    func reader(_ source: FilmSource, music: Bool = false) throws -> FilmAudioReader {
+        let file: FilmAudioReader
+        if let i = recent.firstIndex(where: { $0.ref == source.ref && $0.music == music }) {
+            file = recent.remove(at: i).reader
+        } else {
+            if recent.count == 4 { recent.removeFirst() }
+            file = try FilmAudioReader(store.url(source.ref))
+        }
+        guard abs(file.length - source.length) <= 2 else {
+            throw StudioError("「\(source.name)」时长与工程记录不同。")
+        }
+        recent.append((source.ref, music, file))
+        return file
+    }
+}
+
+/// Concatenate only the selected intervals. Short calibration sessions
+/// play from the exact samples used for peaks; long recordings stay streamed.
+actor FilmClipSamples {
+    private let readers: FilmReaders
+    private let clips: [FilmClip]
+    private let length: Int
+    private var pcm: [Float]?
+
+    init(_ clips: [FilmClip], store: AssetStore) {
+        readers = FilmReaders(store)
+        self.clips = clips
+        length = clips.reduce(0) { $0 + $1.length }
+    }
+
+    func samples(at start: Int, count: Int) throws -> [Float] {
+        try Task.checkCancellation()
+        guard start >= 0, (0...262144).contains(count), start <= length - count else {
+            throw StudioError("试听区间无效。")
+        }
+        if let pcm { return Array(pcm[(2 * start)..<(2 * (start + count))]) }
+        var result = [Float]()
+        var skip = start
+        for clip in clips {
+            if skip >= clip.length { skip -= clip.length; continue }
+            let n = min(count - result.count / 2, clip.length - skip)
+            let reader = try readers.reader(clip.source)
+            result += try reader.read(at: clip.lower + skip, count: n)
+            if result.count == 2 * count { break }
+            skip = 0
+        }
+        return result
+    }
+
+    func waveform() throws -> [Float] {
+        var peaks = [Float](repeating: 0, count: 1200)
+        let retain = length <= 16 * 1024 * 1024 / (2 * MemoryLayout<Float>.stride)
+        var decoded = [Float]()
+        if retain { decoded.reserveCapacity(length * 2) }
+        for at in stride(from: 0, to: length, by: 16384) {
+            let block = try samples(at: at, count: min(16384, length - at))
+            if retain { decoded += block }
+            for i in 0..<(block.count / 2) {
+                let bin = (at + i) * peaks.count / length
+                peaks[bin] = max(peaks[bin], abs(block[2 * i]), abs(block[2 * i + 1]))
+            }
+        }
+        if retain { pcm = decoded }
+        return peaks
+    }
+}
+
+/// Preview and export use the same limiter and duck envelope.
 final class FilmMixer {
     private let plan: FilmPlan
-    private let store: AssetStore
-    private var voiceReader: (AssetRef, FilmAudioReader)?
-    private var musicReader: FilmAudioReader?
+    private let readers: FilmReaders
     private let spans: [Range<Int>]
     private(set) var peak: Float = 0
     private(set) var limited = false
@@ -165,7 +235,7 @@ final class FilmMixer {
 
     init(_ plan: FilmPlan, store: AssetStore) {
         self.plan = plan
-        self.store = store
+        readers = FilmReaders(store)
         var combined = [Range<Int>]()
         for sound in plan.sounds where sound.gain > 0 {
             if let last = combined.last, sound.start - last.upperBound <= Self.attack + Self.release {
@@ -201,13 +271,7 @@ final class FilmMixer {
                 if sound.start >= end { break }
                 let lo = max(sound.start, start)
                 let hi = min(sound.end, end)
-                let source = sound.clip.source
-                if voiceReader?.0 != source.ref {
-                    voiceReader = (source.ref, try FilmAudioReader(store.url(source.ref)))
-                }
-                guard let file = voiceReader?.1, abs(file.length - source.length) <= 2 else {
-                    throw StudioError("「\(source.name)」时长与工程记录不同。")
-                }
+                let file = try readers.reader(sound.clip.source)
                 let samples = try file.read(at: sound.clip.lower + lo - sound.start, count: hi - lo)
                 var gain = Float(sound.gain)
                 out.withUnsafeMutableBufferPointer { dst in
@@ -219,10 +283,7 @@ final class FilmMixer {
             }
         }
         if let music = plan.music, solo != .voice, end > music.start {
-            if musicReader == nil { musicReader = try FilmAudioReader(store.url(music.clip.source.ref)) }
-            guard let file = musicReader, abs(file.length - music.clip.source.length) <= 2 else {
-                throw StudioError("配乐长度与记录不同。")
-            }
+            let file = try readers.reader(music.clip.source, music: true)
             let stop = min(plan.duration, music.loop ? plan.duration : music.start + music.clip.length)
             var at = max(start, music.start)
             var span = firstIndex(spans.count) { spans[$0].upperBound + Self.release <= at }
