@@ -5,7 +5,11 @@ mkdir -p .build
 dir=$(mktemp -d "$PWD/.build/tour.XXXXXXXX")
 echo "$dir"
 if [[ "${2:-}" == "--reduced" ]]; then export MANGA_STUDIO_TEST_REDUCED=1; fi
-if [[ "${1:-}" == "--recovery" ]]; then
+if [[ "${1:-}" == "--post" ]]; then
+  export MANGA_STUDIO_EXPORT_CHECK=1
+  export MANGA_STUDIO_POST_CHECK=1
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--recovery" ]]; then
   mkdir -p "$dir/fixtures"
   cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"
   MANGA_RECOVERY_RUN=$(uuidgen)

@@ -161,7 +161,7 @@ struct ExportSheet: View {
     @State private var seriesName: String
     @State private var toPlatform = false
     @State private var platforms: Set<CreatorPlatform> = [.douyin]
-    @State private var post = CreatorPost()
+    @State private var post = CreatorPost.newDraft
     @State private var editingOrder = false
     @State private var transferPhase: String?
     @State private var usePageNames = false
@@ -213,10 +213,6 @@ struct ExportSheet: View {
             if DebugTour.active && ProcessInfo.processInfo.environment["MANGA_STUDIO_EXPORT_CHECK"] == "1" {
                 _toPlatform = State(initialValue: true)
                 _platforms = State(initialValue: [.douyin, .kuaishou])
-                let tomorrow = Calendar.current.nextDate(after: Calendar.current.startOfDay(for: Date()).addingTimeInterval(86400),
-                    matching: DateComponents(hour: 18, minute: 0), matchingPolicy: .nextTime)
-                _post = State(initialValue: CreatorPost(title: "漫格功能测试", text: "漫格功能测试",
-                                                       scheduledAt: tomorrow.map(CreatorPost.minute)))
             }
         #else
             let requested = initialPlan
@@ -885,47 +881,65 @@ struct ExportSheet: View {
 /// Ephemeral fields shared by the selected image destinations only.
 private struct CreatorPostFields: View {
     @Binding var post: CreatorPost
+    @State private var editingDescription = false
     let sites: Set<CreatorPlatform>
-    private var limit: Int { sites.contains(.kuaishou) ? 500 : 1000 }
+    @Environment(\.studioReduceMotion) private var reduced
+    private var countedSite: CreatorPlatform { sites.contains(.kuaishou) ? .kuaishou : .douyin }
+    private var layoutHint: String {
+        if sites.count > 1 { return "抖音分栏 · 快手合并计数" }
+        return sites.contains(.kuaishou) ? "标题放在首行，合并计数" : ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if sites.contains(.douyin) {
-                HStack {
-                    Text("抖音标题").font(.headline)
-                    TextField("选填", text: $post.title)
-                        .textFieldStyle(.roundedBorder).accessibilityLabel("抖音标题")
-                    counter(post.title, 20)
-                }
+            HStack {
+                Text("作品标题").font(.headline)
+                TextField("选填", text: $post.title)
+                    .textFieldStyle(.roundedBorder).accessibilityLabel("作品标题")
+                if sites.contains(.douyin) { counter(post.title.utf16.count, 20) }
             }
             HStack {
                 Text("作品描述").font(.headline)
-                if sites.count > 1 { Text("两站共用").foregroundStyle(.secondary).font(.caption) }
-                Spacer()
-                counter(post.text, limit)
+                if !layoutHint.isEmpty { Text(layoutHint).foregroundStyle(.secondary).font(.caption) }
+                Spacer(minLength: 2)
+                counter(post.descriptionCount(for: countedSite), countedSite.descriptionLimit)
             }
-            TextField("写下作品描述或 #话题（选填）", text: $post.text, axis: .vertical)
-                .lineLimit(3...6).textFieldStyle(.roundedBorder).accessibilityLabel("作品描述")
-            Toggle("定时发布", isOn: Binding(
-                get: { post.scheduledAt != nil },
-                set: { enabled in
-                    post.scheduledAt = enabled ? CreatorPost.minute(Date().addingTimeInterval(10800)) : nil
+            TopicEditor(text: $post.text, focused: $editingDescription)
+                .frame(height: 74)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                    editingDescription ? Color.accentColor : Color.primary.opacity(0.14),
+                    lineWidth: editingDescription ? 1.5 : 1).allowsHitTesting(false))
+            VStack(spacing: 0) {
+                Toggle(isOn: Binding(
+                    get: { post.scheduledAt != nil },
+                    set: { enabled in
+                        withAnimation(reduced ? nil : .easeInOut(duration: 0.24)) {
+                            post.scheduledAt = enabled ? CreatorPost.minute(Date().addingTimeInterval(10800)) : nil
+                        }
+                    }
+                )) { Text("定时发布").font(.headline).frame(maxWidth: .infinity, alignment: .leading) }
+                    .toggleStyle(.switch).controlSize(.small)
+                VStack(spacing: 0) {
+                    if let instant = post.scheduledAt {
+                        VStack(alignment: .leading, spacing: 8) {
+                            CreatorSchedulePicker(instant: instant, douyin: sites.contains(.douyin)) { post.scheduledAt = $0 }
+                            Text(sites.contains(.douyin) ? "本地时间 · 抖音支持 2 小时后至 14 天内" : "按 Mac 本地时间预填")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 8)
+                        .transition(reduced ? .identity : .offset(y: -12).combined(with: .opacity))
+                    }
                 }
-            )).toggleStyle(.switch).controlSize(.small)
-            if let instant = post.scheduledAt {
-                DatePicker("发布时间", selection: Binding(
-                    get: { Date(timeIntervalSince1970: TimeInterval(instant)) },
-                    set: { post.scheduledAt = CreatorPost.minute($0) }
-                ), displayedComponents: [.date, .hourAndMinute])
-                .datePickerStyle(.field)
-                Text(sites.contains(.douyin) ? "Mac 本地时间，抖音支持 2 小时后至 14 天内。需在网页点击发布才生效。" : "按 Mac 本地时间预填。需在网页点击发布才生效。")
-                    .fixedSize(horizontal: false, vertical: true).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .clipped()
             }
         }
     }
 
-    private func counter(_ value: String, _ limit: Int) -> some View {
-        Text("\(value.utf16.count)/\(limit)").monospacedDigit().font(.caption)
-            .foregroundStyle(value.utf16.count > limit ? Color.red : Color.secondary)
+    private func counter(_ count: Int, _ limit: Int) -> some View {
+        Text("\(count)/\(limit)").monospacedDigit().font(.caption)
+            .foregroundStyle(count > limit ? Color.red : Color.secondary)
     }
 }

@@ -1,5 +1,25 @@
 # 漫格验收记录
 
+## 1.5.3 · 构建 10 · 图文导出与定时选择器
+
+- 从暂存区导出的 229 个文件独立构建 Release，逐文件核对输入。Debug、Release、只读挂载的 DMG 及独立构建均显示与 1.5.2 一致的墨猫图标。签名、镜像、说明、许可、6 个示例及扩展 0.6.0 已核对。Apple Silicon 上运行，含 arm64 和 x86_64，未在 Intel 实机测试，未做 Apple 公证。
+- 运行 `Scripts/test.sh -O -j 5` 时与其他构建并行，首次在 `Tests/PageResourceTests.swift` 第 75 行的底图预读检查失败。未更改源码或断言，使用相同的优化测试程序和相同媒体样本在两个新测试库内依次复测，均全部通过。未确定首次失败的具体原因。
+- `Scripts/ui-test.sh`、`--workflow`、`--post`、`--post --reduced` 及 `FILM_SIZES=50 node Tests/film_chrome.mjs` 均通过。启动五次首帧中位数 291.63 ms，最高 927.33 ms。
+- `Scripts/package.sh --built` 生成通用安装包。发行附件 `MangaStudio-1.5.3.dmg` 共 42,430,470 字节，SHA-256 为 `4975bbf52ed0a0e4678229c7a1e819da15d6582a87c2611f4fac9b73f30b6d5a`。
+
+### E01-2 · 默认话题、分站排版与定时展开
+
+- 新开导出面板预填 `#原创剧情 #二次元漫画 `，末尾空格用于确认最后一个话题。只在初始化时设置，编辑、删除、切站和部分重试沿用当前输入。抖音收到独立标题和描述，快手收到一段文字，首行为标题，其后接换行和描述。标题或正文为空时不额外插入换行。快手 500 字限制按实际合并结果校验。
+- [图文检查](Tests/CreatorChecks.swift)覆盖默认话题、单独标题、空内容、双选 500 字边界及分站票据。[隔离 Chrome](Tests/film_chrome.mjs)检查两站收到的文本和未触发发布，保留网页已有内容。Chromium 可能将富文本编辑器的末尾空格显示为不换行空格，检查时仅对这一字符作等价比较。
+- 用 `Scripts/ui-test.sh --post` 和 `Scripts/ui-test.sh --post --reduced` 在隔离库中打开图文导出面板，检查默认话题并切换两次定时开关。对比每次点击后约 120 ms 及稳定时的截图。正常模式采用 0.24 秒缓入缓出，二倍图中开关下方分隔线从 y=778 经 818 到 906，收起经 847 回到 778。减少动态效果时两次中间帧分别已在 906 和 778。本轮未向真实平台上传或发布。
+- `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --workflow`、`FILM_SIZES=50 node Tests/film_chrome.mjs` 通过。
+
+### E01-2 · 图文话题与定时选择器
+
+- [作品描述编辑器](Studio/TopicEditor.swift)使用 AppKit 纯文本及临时高亮。隔离窗口实测，输入两个话题，第二个在空格前保持普通文字，空格后获得蓝色文字和圆角底纹。删除末尾空格后字数从 25 变为 24，⌘Z 恢复到 25，⇧⌘Z 再次变为 24。交接时保留最后一个话题后的空格。网站是否将文字匹配到具体话题仍由平台决定。
+- [定时选择器](Studio/CreatorSchedule.swift)将日期和时分拆开。实测点选小时和分钟、取消、输入 `11:51` 后确认并切换「后天」，保留精确分钟。输入 `25:15` 时禁用确认。抖音范围外的日期不可选。未对真实账号上传或发布。
+- 运行 `Scripts/build.sh Debug`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --workflow`、`Scripts/build.sh Release` 和 `Scripts/test.sh -O -j 5` 通过。[原生检查](Tests/CreatorChecks.swift)覆盖中英文井号、全角空格、多行、跨年及可选时间边界。要在隔离库复测，按下文「图文描述与定时预填」的方式启用 `MANGA_STUDIO_EXPORT_CHECK`。初次开发时沿用 1.5.2 的版本号，本次纳入 1.5.3。
+
 ## 1.5.2 · 构建 9 · 图文预填与墨猫图标
 
 - 包含固定 ID 的扩展 0.6.0、图文描述与时间预填、单版本本地打包。保留两站各自手动发布的流程。已从暂存区导出的源码运行 `Scripts/test.sh -O -j 4`，全部原生检查通过。隔离窗口的 `Scripts/ui-test.sh`、`--workflow`、`--film` 和 `FILM_SIZES=50 node Tests/film_chrome.mjs` 通过。图文真实页面的复测见下方记录。

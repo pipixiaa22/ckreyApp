@@ -114,7 +114,8 @@ function draftForm(dy, occupied) {
 // Only local synthetic upload controls see the bundled test images.
 async function testImageHandoff(upgrade, mode = "empty") {
   const scheduledAt = Math.floor(Date.now()/60000 + 180)*60;
-  const text = "试读第 1 话\n#原创剧情 #二次元漫画";
+  const title = "试读第 1 话";
+  const text = "#原创剧情 #二次元漫画 ";
   const occupied = mode === "occupied";
   const id = uuid(), root = path.join(scratch, "CreatorExports", id);
   await fs.mkdir(root, {recursive:true, mode:0o700});
@@ -125,7 +126,7 @@ async function testImageHandoff(upgrade, mode = "empty") {
     const folder = path.join(root, site);
     await fs.mkdir(folder);
     const dy = site === "douyin";
-    const post = mode === "empty" ? undefined : {title:dy ? "抖音专用" : "", text, scheduledAt};
+    const post = mode === "empty" ? undefined : {title:dy ? title : "", text:dy ? text : title + "\n" + text, scheduledAt};
     await fs.writeFile(path.join(folder, "ready"), JSON.stringify({platform:site, count:4, ext:"png", expires:instant()+30, post}));
     const dest = dy ? "https://creator.douyin.com/creator-micro/content/upload?default-tab=3" :
       "https://cp.kuaishou.com/article/publish/video?tabType=2";
@@ -152,14 +153,16 @@ async function testImageHandoff(upgrade, mode = "empty") {
     const result = path.join(folder, "result");
     for (let i = 0; i < 100 && !await read(result); ++i) await wait(100);
     const state = await page.evaluate(() => ({
-      text:desc.isContentEditable ? desc.innerText : desc.value, scheduled:scheduled.checked, time:window.committed,
+      // Chromium represents the terminal space of contenteditable as NBSP.
+      text:desc.isContentEditable ? desc.innerText.replace(/\u00a0$/, " ") : desc.value,
+      scheduled:scheduled.checked, time:window.committed,
       title:document.querySelector("#title")?.value || "", published:window.published, other:other.value
     }));
     const stamp = new Date(scheduledAt*1000);
     const local = new Date(stamp.getTime()-stamp.getTimezoneOffset()*60000).toISOString().slice(0,16).replace("T"," ");
     assert.deepEqual(state, {
-      text:occupied ? "已有描述" : mode === "empty" ? "" : text, scheduled:mode !== "empty",
-      time:mode === "empty" ? "" : local + (dy ? "" : ":00"), title:dy && mode !== "empty" ? "抖音专用" : "",
+      text:occupied ? "已有描述" : mode === "empty" ? "" : dy ? text : title + "\n" + text, scheduled:mode !== "empty",
+      time:mode === "empty" ? "" : local + (dy ? "" : ":00"), title:dy && mode !== "empty" ? title : "",
       published:false, other:""
     }, (dy ? "抖音" : "快手") + " " + await read(result) + " " + JSON.stringify(state));
     if (occupied) assert.match(await read(result), /^manual\/.*作品描述/);

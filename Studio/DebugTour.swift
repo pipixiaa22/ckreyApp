@@ -23,6 +23,9 @@
                 do {
                     @MainActor func capture(_ name: String) async throws {
                         try await Task.sleep(for: .milliseconds(440))
+                        try snapshot(name)
+                    }
+                    @MainActor func snapshot(_ name: String) throws {
                         var activeWindow = window
                         while let sheet = activeWindow.attachedSheet { activeWindow = sheet }
                         guard let content = activeWindow.contentView else {
@@ -136,6 +139,41 @@
                         guard studio.pageCount == 3 else { throw StudioError("测试图导入失败") }
                         studio.showExport()
                         try await capture("creator-export")
+                        if ProcessInfo.processInfo.environment["MANGA_STUDIO_POST_CHECK"] == "1" {
+                            guard let sheet = window.attachedSheet, let content = sheet.contentView else {
+                                throw StudioError("未打开图文导出面板")
+                            }
+                            @MainActor func editor(in view: NSView) -> TopicTextView? {
+                                if let field = view as? TopicTextView { return field }
+                                for child in view.subviews {
+                                    if let field = editor(in: child) { return field }
+                                }
+                                return nil
+                            }
+                            guard let field = editor(in: content), field.string == CreatorPost.newDraft.text else {
+                                throw StudioError("缺少默认话题")
+                            }
+                            let box = field.convert(field.visibleRect, to: nil)
+                            let point = CGPoint(x: box.maxX - 20, y: box.minY - 18)
+                            for stage in ["expand", "collapse"] {
+                                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                                    guard let event = NSEvent.mouseEvent(
+                                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: sheet.windowNumber, context: nil, eventNumber: 51, clickCount: 1, pressure: 1
+                                    ) else { throw StudioError("无法生成定时开关事件") }
+                                    NSApp.postEvent(event, atStart: false)
+                                }
+                                try await Task.sleep(for: .milliseconds(120))
+                                try snapshot("post-" + stage + "-mid")
+                                try await capture("post-" + stage)
+                            }
+                            studio.sheet = nil
+                            for _ in 0..<100 where window.attachedSheet != nil {
+                                try await Task.sleep(for: .milliseconds(20))
+                            }
+                            try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                            finishTour()
+                        }
                         return
                     }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_INPUT_CHECK"] == "1" {

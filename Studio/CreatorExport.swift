@@ -52,6 +52,7 @@ enum CreatorPlatform: String, CaseIterable, Codable {
 
     var title: String { self == .douyin ? "抖音" : "快手" }
     var maxCount: Int { self == .douyin ? 35 : 31 }
+    var descriptionLimit: Int { self == .douyin ? 1000 : 500 }
     var maxMB: Int { self == .douyin ? 50 : 15 }
     var uploadPage: String {
         switch self {
@@ -75,25 +76,44 @@ struct CreatorPost: Codable, Equatable {
     var text = ""
     var scheduledAt: Int64?
 
+    // Seed only a new export sheet. Clearing the text or switching platforms
+    // must not insert the topics again, including during a partial retry.
+    static let newDraft = Self(text: "#原创剧情 #二次元漫画 ")
+    static let douyinDelay: ClosedRange<TimeInterval> = 7200...1_209_600
+
     static func minute(_ date: Date) -> Int64 {
         Int64(floor(date.timeIntervalSince1970 / 60)) * 60
     }
 
     func fields(for site: CreatorPlatform) -> Self? {
-        let title = site == .douyin ? title.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.isEmpty && text.isEmpty && scheduledAt == nil { return nil }
-        return Self(title: title, text: text, scheduledAt: scheduledAt)
+        let heading = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Keep the space that completes the last hashtag in the web editor.
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
+        if heading.isEmpty && body.isEmpty && scheduledAt == nil { return nil }
+        switch site {
+        case .douyin:
+            return Self(title: heading, text: body, scheduledAt: scheduledAt)
+        case .kuaishou:
+            let combined = [heading, body].filter { !$0.isEmpty }.joined(separator: "\n")
+            return Self(text: combined, scheduledAt: scheduledAt)
+        }
+    }
+
+    func descriptionCount(for site: CreatorPlatform) -> Int {
+        fields(for: site)?.text.utf16.count ?? 0
     }
 
     func issue(for sites: Set<CreatorPlatform>, now: Date = Date()) -> String? {
         if sites.contains(.douyin) && title.utf16.count > 20 { return "抖音标题最多 20 字。" }
-        let limit = sites.contains(.kuaishou) ? 500 : 1000
-        if text.utf16.count > limit { return "作品描述最多 \(limit) 字，请缩短后再导出。" }
+        for site in CreatorPlatform.allCases where sites.contains(site) {
+            if descriptionCount(for: site) > site.descriptionLimit {
+                return site == .kuaishou ? "快手的标题、换行和描述合计最多 500 字。" : "抖音作品描述最多 1000 字。"
+            }
+        }
         if let scheduledAt {
             let delay = Double(scheduledAt) - now.timeIntervalSince1970
             if delay <= 0 || scheduledAt % 60 != 0 { return "请选择晚于当前时间的发布时刻。" }
-            if sites.contains(.douyin) && !(7200.0...1_209_600.0).contains(delay) {
+            if sites.contains(.douyin) && !Self.douyinDelay.contains(delay) {
                 return "抖音定时发布需在 2 小时后、14 天内。"
             }
         }

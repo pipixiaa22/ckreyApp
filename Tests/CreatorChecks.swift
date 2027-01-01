@@ -1,7 +1,63 @@
 import Foundation
 
 extension Checks {
+    private static func creatorPostFields() throws {
+        func topics(_ text: String) -> [String] {
+            PostTopics.ranges(in: text).map { (text as NSString).substring(with: $0) }
+        }
+        var draft = CreatorPost.newDraft
+        try check(topics(draft.text) == ["#原创剧情", "#二次元漫画"])
+        try check(draft.title.isEmpty && draft.scheduledAt == nil)
+        let defaults = draft.text
+        draft.title = "周末的故事"
+        try check(draft.fields(for: .douyin)?.title == draft.title)
+        try check(draft.fields(for: .douyin)?.text == defaults)
+        try check(draft.fields(for: .kuaishou)?.text == "周末的故事\n" + defaults)
+        try check(draft.fields(for: .kuaishou)?.title == "")
+        try check(draft.text == defaults)
+        draft.text = ""
+        try check(draft.fields(for: .kuaishou)?.text == "周末的故事")
+        draft.title = ""
+        try check(draft.fields(for: .douyin) == nil && draft.fields(for: .kuaishou) == nil)
+        try check(CreatorPost.newDraft.text == defaults)
+
+        var edge = CreatorPost(title: "标题", text: String(repeating: "文", count: 497))
+        try check(edge.descriptionCount(for: .kuaishou) == 500)
+        try check(edge.issue(for: [.douyin, .kuaishou]) == nil)
+        edge.text += "字"
+        try check(edge.issue(for: [.kuaishou]) != nil && edge.issue(for: [.douyin, .kuaishou]) != nil)
+        try check(edge.issue(for: [.douyin]) == nil)
+        let pending = "🐱 第 1 话 #原创剧情 #二次元漫画"
+        try check(topics(pending) == ["#原创剧情"])
+        try check(topics(pending + " ") == ["#原创剧情", "#二次元漫画"])
+        try check(topics("# ## #未写完") == [])
+        try check(topics("＃分镜　#彩页\n#下期_02\t") == ["＃分镜", "#彩页", "#下期_02"])
+        let post = CreatorPost(text: pending + " ")
+        for site in CreatorPlatform.allCases { try check(post.fields(for: site)?.text == pending + " ") }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 10))!
+        let picker = CreatorSchedule(douyin: true, now: now, calendar: calendar)
+        let tomorrow = now.addingTimeInterval(86400)
+        try check(picker.time("11:59", on: now) == nil)
+        try check(picker.time("12:00", on: now) == now.addingTimeInterval(7200))
+        try check(picker.time("10:00", on: picker.latest) == picker.latest)
+        try check(picker.time("10:01", on: picker.latest) == nil)
+        try check(picker.time("11：51", on: tomorrow) == tomorrow.addingTimeInterval(111 * 60))
+        try check(picker.day(tomorrow, keepingTimeOf: now) == tomorrow)
+        try check(!picker.selectable(calendar.dateInterval(of: .day, for: picker.latest.addingTimeInterval(86400))!))
+        let other = CreatorSchedule(douyin: false, now: now, calendar: calendar)
+        try check(other.time("11:51", on: now) != nil)
+        try check(other.time("9:03", on: tomorrow) == tomorrow.addingTimeInterval(-57 * 60))
+        for bad in ["24:00", "18:60", "1:5", "12:34:56", "-1:20", ""] {
+            try check(CreatorSchedule.parse(bad) == nil)
+        }
+        print("✓ 默认话题、分站标题及字数、分隔空格、跨年选日、时分输入和平台定时范围")
+    }
+
     @MainActor static func creatorExports(_ book: Publication, _ bank: ResourceSet, _ root: URL) async throws {
+        try creatorPostFields()
         let fm = FileManager.default
         let dy = CreatorPlatform.douyin, ks = CreatorPlatform.kuaishou
         try check(ks.issue(count: 32, format: .jpeg, includesMovies: false) != nil)
@@ -12,14 +68,14 @@ extension Checks {
 
         let now = Date()
         let time = CreatorPost.minute(now.addingTimeInterval(10800))
-        let post = CreatorPost(title: "只给抖音", text: "第一行\n#二次元漫画 #原创剧情", scheduledAt: time)
+        let post = CreatorPost(title: "漫画连载", text: "第一行\n" + CreatorPost.newDraft.text, scheduledAt: time)
         try check(post.issue(for: [dy, ks]) == nil && time % 60 == 0)
         try check(CreatorPost(scheduledAt: CreatorPost.minute(now)).issue(for: [dy], now: now) != nil)
         try check(CreatorPost(scheduledAt: time-7200).issue(for: [dy,ks], now: now) != nil)
         try check(CreatorPost(scheduledAt: time+14*86400).issue(for: [dy], now: now) != nil)
         try check(CreatorPost(scheduledAt: time-7200).issue(for: [ks], now: now) == nil)
         try check(CreatorPost(title: String(repeating: "一", count: 21)).issue(for: [dy]) != nil)
-        try check(CreatorPost(title: "只给抖音").fields(for: ks) == nil)
+        try check(CreatorPost(title: "  标题 ").fields(for: ks)?.text == "标题")
         try check(CreatorPost(text: "  \n").fields(for: dy) == nil)
         for (limit, sites) in [(500, Set([ks,dy])), (500, [ks]), (1000, [dy])] {
             let full = String(repeating: "文", count: limit)
@@ -44,7 +100,8 @@ extension Checks {
         for site in [dy, ks] {
             let data = try Data(contentsOf: job.channel(site).appendingPathComponent("ready"))
             let payload = try JSONDecoder().decode(CreatorExport.Ticket.self, from: data)
-            try check(payload.post?.text == post.text && payload.post?.scheduledAt == time)
+            try check(payload.post?.text == (site == dy ? post.text : post.title + "\n" + post.text))
+            try check(payload.post?.scheduledAt == time)
             try check(payload.post?.title == (site == dy ? post.title : ""))
         }
         try check(job.urls.allSatisfy { $0.fragment == "mange-" + job.folder.lastPathComponent })
