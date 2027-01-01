@@ -111,6 +111,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let studio, !MangaStudioApp.isMeasuring else { return .terminateNow }
         if studio.filmSession?.running == true {
+            studio.updates.restartCancelled()
             let alert = NSAlert()
             alert.messageText = "视频工作台还有进行中的任务"
             alert.informativeText = "请等待任务结束，或先在工作台中取消，避免丢失成片或配音。"
@@ -122,11 +123,25 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             studio.canvas?.finishText()
             studio.endGroup()
             Task {
-                let ready = await studio.finishShutdown()
-                sender.reply(toApplicationShouldTerminate: ready)
+                guard await studio.finishShutdown() else {
+                    studio.updates.restartCancelled()
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                do {
+                    try await studio.updates.installAtShutdown()
+                    sender.reply(toApplicationShouldTerminate: true)
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = "更新未完成"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                    sender.reply(toApplicationShouldTerminate: false)
+                }
             }
             return .terminateLater
         }
+        studio.updates.restartCancelled()
         let alert = NSAlert()
         alert.messageText = studio.busy ?? "保存失败，请检查存储空间和项目文件。"
         alert.informativeText = studio.warning ?? "请在任务完成或取消后再退出。"

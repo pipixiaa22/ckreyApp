@@ -21,6 +21,11 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
     static func run() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         try await softwareUpdates()
+        try await updateInstallation(root)
+        if CommandLine.arguments.contains("--install-fixture") {
+            try await packagedUpdate(root, online: CommandLine.arguments.contains("--online"))
+            return
+        }
         Lettering.registerFonts()
         if CommandLine.arguments.contains("--publication-only") {
             try await publishing(root)

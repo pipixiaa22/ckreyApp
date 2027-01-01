@@ -1,5 +1,13 @@
 # 漫格验收记录
 
+## 1.5.4 · 构建 11 · 应用内更新与项目截图
+
+- 项目首页加入三张原生窗口截图，取自《望潮岬》示例工程，展示漫画编辑、视频时间线和多平台图文预填。GitHub 首页已显示三个图像链接。
+- [软件更新](Studio/SoftwareUpdate.swift)支持主动下载安装及自选的后台下载、退出安装。[安装流程](Studio/UpdateInstaller.swift)使用固定仓库、Ed25519 签名清单、DMG 与可执行文件 SHA-256、应用标识、版本、架构及代码签名校验。完成保存退出流程后在同一卷交换应用目录。系统拒绝启动时尝试换回原应用。自动下载默认关闭。首次从 1.5.3 或更早版本升级仍需手动安装。
+- `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`--workflow`、`--post` 和 `--updates` 通过。用隔离的旧版本号测试副本确认 GitHub API 限流回退时仍显示「下载并更新」。在两个独立测试库中模拟新版检测，交给真实本地签名镜像，验证更新面板触发自动重启和退出时安装。修正了在主执行器任务中直接退出会阻塞异步保存的问题。
+- [安装测试](Tests/InstallChecks.swift)覆盖错误签名、版本不符、篡改文件、下载来源、取消和重试。执行 `Scripts/package.sh --built` 和 `Scripts/sign-update.swift` 后运行 `.build/checks "$(mktemp -d "$PWD/.build/install.XXXXXXXX")" --install-fixture`，验证只读挂载、解包、模拟启动失败回滚、替换与隔离启动。发布后追加 `--online` 可使用实际 GitHub 附件复测。
+- DMG 42,555,199 字节，SHA-256 为 `511cdf1be8a8f4709ce4b229f7b9576d2f42bdc603d2d67eb49b28b98ebf2e2d`。已核对 6 个示例、说明、许可证和墨猫图标。首帧 5 次中位数 289.62 ms，最高 607.80 ms。通用版在 Apple Silicon 上验证，未在 Intel 实机运行，未做 Apple 公证。受系统保护或不可写的位置可能需要用户手动安装。
+
 ## 1.5.3 · 项目首页与本地打包复核
 
 - [项目首页](README.md)展示正式应用的墨猫图标、主要功能、下载与使用指南入口。原说明全文保存在 [GUIDE.md](GUIDE.md)，与 `v1.5.3` 的 README 逐字节相同。打包脚本从该文件生成镜像内的「使用说明.md」。

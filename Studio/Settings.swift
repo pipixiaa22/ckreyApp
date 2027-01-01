@@ -59,7 +59,8 @@ struct StudioSettings: View {
                     switch pane {
                     case .projects: ScrollView { storage.padding(.trailing, 4) }
                     case .shortcuts: shortcutControls
-                    case .updates: UpdateSettings(updates: studio.updates)
+                    case .updates:
+                        UpdateSettings(updates: studio.updates, onRestart: restartForUpdate)
                     case .bubbles: BubbleSettings(studio: studio, shelf: $bubbles)
                     }
                 }
@@ -89,6 +90,30 @@ struct StudioSettings: View {
         .onChange(of: group) { _, _ in stopRecording() }
         .background {
             if recording != nil { ShortcutCapture(receive: receive).frame(width: 0, height: 0) }
+        }
+    }
+
+    private func restartForUpdate() {
+        guard case .settings = studio.sheet, pane == .updates, studio.busy == nil,
+              studio.filmSession?.running != true else { return }
+        if location != nil || bindings != studio.shortcuts || bubbles != studio.bubbleShelf {
+            let alert = NSAlert()
+            alert.messageText = "请先处理未保存的设置"
+            alert.informativeText = "保存或取消本次设置后，再打开软件更新，点击「重新启动并更新」。"
+            alert.runModal()
+            return
+        }
+        studio.sheet = nil
+        Task { @MainActor in
+            for _ in 0..<100 where NSApp.mainWindow?.attachedSheet != nil {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard studio.sheet == nil, studio.busy == nil, NSApp.mainWindow?.attachedSheet == nil,
+                  studio.updates.progress == .ready else { studio.updates.restartCancelled(); return }
+            studio.updates.requestRestart()
+            // Leave the main-actor job before AppKit starts its termination
+            // loop. Otherwise the async save and installation cannot resume.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         }
     }
 

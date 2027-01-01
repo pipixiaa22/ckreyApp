@@ -35,7 +35,7 @@ extension Checks {
         let domain = "updates-test-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
-        let updates = SoftwareUpdates(defaults: defaults, installed: "1.5") { new }
+        let updates = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { new })
         try check(!updates.automatic && updates.check(manual: false) == nil)
         updates.setAutomatic(true)
         let start = Date()
@@ -45,7 +45,7 @@ extension Checks {
         await first?.value
         try check(updates.status == .available(new) && updates.notice == new)
         updates.dismissNotice()
-        let relaunched = SoftwareUpdates(defaults: defaults, installed: "1.5.1") { new }
+        let relaunched = SoftwareUpdates(defaults: defaults, installed: "1.5.1", fetch: { new })
         try check(relaunched.automatic)
         guard let success = relaunched.lastSuccess else { throw StudioError("未记录成功检查时间") }
         try check(relaunched.check(manual: false, now: success.addingTimeInterval(86399)) == nil)
@@ -54,13 +54,13 @@ extension Checks {
         relaunched.setAutomatic(false)
         await relaunched.check(manual: true)?.value
         try check(relaunched.status == .current && !relaunched.automatic)
-        let pending = SoftwareUpdates(defaults: defaults, installed: "1.5") { new }
+        let pending = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { new })
         pending.setAutomatic(true)
         let task = pending.check(manual: false, now: start.addingTimeInterval(172802))
         pending.setAutomatic(false)
         await task?.value
         try check(pending.status == .idle && pending.notice == nil)
-        let offline = SoftwareUpdates(defaults: defaults, installed: "1.5") { throw URLError(.notConnectedToInternet) }
+        let offline = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { throw URLError(.notConnectedToInternet) })
         let before = offline.lastSuccess
         await offline.check(manual: true)?.value
         guard case .failed = offline.status else { throw StudioError("断网时的更新检查未正确报告失败") }
@@ -119,7 +119,7 @@ extension Checks {
         defer { defaults.removePersistentDomain(forName: domain) }
         // A pre-upgrade attempt may have failed or been cancelled.
         defaults.set(Date(), forKey: "softwareUpdates.lastAttempt")
-        let offline = SoftwareUpdates(defaults: defaults, installed: "1.5") { throw URLError(.notConnectedToInternet) }
+        let offline = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { throw URLError(.notConnectedToInternet) })
         offline.setAutomatic(true)
         let cancelled = offline.check(manual: false)
         try check(cancelled != nil)
@@ -135,14 +135,14 @@ extension Checks {
             throw StudioError("未记录断网退避时间")
         }
         try check(offline.remaining(at: failed) == 3600)
-        let malformed = SoftwareUpdates(defaults: defaults, installed: "1.5") {
+        let malformed = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: {
             try StudioRelease.parse(Data("{}".utf8))
-        }
+        })
         await malformed.check(manual: true)?.value
         guard case .failed = malformed.status else { throw StudioError("无效发布信息不应算作成功检查") }
         try check(malformed.lastSuccess == nil)
 
-        let retry = SoftwareUpdates(defaults: defaults, installed: "1.5") { release }
+        let retry = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { release })
         guard let now = defaults.object(forKey: "softwareUpdates.lastFailure") as? Date, now >= failed else {
             throw StudioError("未记录解析失败时间")
         }
@@ -153,7 +153,7 @@ extension Checks {
         try check(defaults.object(forKey: "softwareUpdates.lastFailure") == nil)
         try check(retry.lastSuccess.map { retry.remaining(at: $0) } == 86400)
 
-        let empty = SoftwareUpdates(defaults: defaults, installed: "1.5") { nil }
+        let empty = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { nil })
         await empty.check(manual: true)?.value
         try check(empty.status == .noRelease && empty.notice == nil)
         try check(empty.lastSuccess.map { empty.remaining(at: $0) } == 86400)

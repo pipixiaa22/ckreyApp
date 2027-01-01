@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -98,7 +99,7 @@ struct StudioRelease: Equatable {
     }
 
     // Release pages have a stable public redirect even if the anonymous API
-    // quota is exhausted. Do not scrape HTML or guess a download filename.
+    // quota is exhausted. Signed metadata supplies the actual DMG name.
     static func fromReleasePage(_ url: URL) throws -> Self {
         let prefix = releases.absoluteString + "/tag/"
         let tag = String(url.absoluteString.dropFirst(prefix.count))
@@ -151,6 +152,16 @@ struct StudioRelease: Equatable {
         case idle, checking, current, noRelease, available(StudioRelease), failed(String)
     }
 
+    typealias Prepare = @Sendable (String, String, @escaping @Sendable (UpdateProgress) -> Void) async throws -> PreparedUpdate
+    private static let installKey = "softwareUpdates.installOnQuit"
+    private let prepare: Prepare
+    private var prepared: PreparedUpdate?
+    private var transfer: Task<Void, Never>?
+    private var transferID: UUID?
+    private(set) var restartRequested = false
+    @Published private(set) var installOnQuit: Bool
+    @Published private(set) var progress = UpdateProgress.idle
+
     private static let enabledKey = "softwareUpdates.automatic"
     private static let failureKey = "softwareUpdates.lastFailure"
     private static let successKey = "softwareUpdates.lastSuccess"
@@ -170,11 +181,16 @@ struct StudioRelease: Equatable {
 
     init(defaults: UserDefaults,
          installed: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+         prepare: @escaping Prepare = { version, current, progress in
+             try await UpdateInstaller.prepare(version: version, installed: current, progress: progress)
+         },
          fetch: @escaping @Sendable () async throws -> StudioRelease? = { try await StudioRelease.latest() }) {
+        self.prepare = prepare
         self.defaults = defaults
         self.installed = installed
         self.fetch = fetch
         automatic = defaults.bool(forKey: Self.enabledKey)
+        installOnQuit = defaults.bool(forKey: Self.installKey) && defaults.bool(forKey: Self.enabledKey)
         lastSuccess = defaults.object(forKey: Self.successKey) as? Date
     }
 
@@ -183,6 +199,7 @@ struct StudioRelease: Equatable {
         defaults.set(enabled, forKey: Self.enabledKey)
         automatic = enabled
         if !enabled {
+            if installOnQuit { setInstallOnQuit(false) }
             dismissNotice()
             if background && request != nil {
                 generation += 1
@@ -190,6 +207,101 @@ struct StudioRelease: Equatable {
                 request = nil
                 status = .idle
             }
+        }
+    }
+
+    func setInstallOnQuit(_ enabled: Bool) {
+        installOnQuit = enabled
+        defaults.set(enabled, forKey: Self.installKey)
+        if enabled {
+            setAutomatic(true)
+            if case .available(let release) = status { download(release) }
+            else if status == .idle { check(manual: true) }
+        } else if !restartRequested {
+            cancelDownload()
+        }
+    }
+
+    func download(_ release: StudioRelease) {
+        guard case .available(let latest) = status, latest == release,
+              !progress.active, transfer == nil else { return }
+        dismissNotice()
+        progress = .preparing
+        let id = UUID()
+        transferID = id
+        let installed = installed
+        let prepare = prepare
+        transfer = Task { [weak self] in
+            defer { if self?.transferID == id { self?.transfer = nil; self?.transferID = nil } }
+            do {
+                let prepared = try await prepare(release.version, installed) { [weak self] state in
+                    Task { @MainActor in
+                        guard let self, self.transferID == id, !Task.isCancelled else { return }
+                        self.progress = state
+                    }
+                }
+                try Task.checkCancellation()
+                guard let self, self.transferID == id else { return }
+                self.prepared = prepared
+                self.progress = .ready
+                self.notice = release
+            } catch {
+                guard let self, self.transferID == id else { return }
+                self.progress = Task.isCancelled ? .idle : .failed(error.localizedDescription)
+                self.notice = release
+            }
+        }
+    }
+
+    func cancelDownload() {
+        guard progress != .installing else { return }
+        transferID = nil
+        transfer?.cancel()
+        transfer = nil
+        prepared = nil
+        restartRequested = false
+        progress = .idle
+    }
+
+    func requestRestart() {
+        guard prepared != nil else { return }
+        restartRequested = true
+    }
+
+    func restartCancelled() {
+        restartRequested = false
+        if case .available(let release) = status, prepared != nil { notice = release }
+    }
+
+    func installAtShutdown() async throws {
+        guard let prepared, restartRequested || installOnQuit else {
+            let pending = transfer
+            cancelDownload()
+            await pending?.value
+            return
+        }
+        let restart = restartRequested
+        progress = .installing
+        do {
+            if restart {
+                try await prepared.install { url in
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.createsNewApplicationInstance = true
+                    config.activates = true
+                    let next = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                    guard next.processIdentifier != ProcessInfo.processInfo.processIdentifier, !next.isTerminated else {
+                        throw StudioError("新版未启动。")
+                    }
+                }
+            } else {
+                try await prepared.install(relaunch: nil)
+            }
+            self.prepared = nil
+        } catch {
+            self.prepared = nil
+            restartRequested = false
+            progress = .failed(error.localizedDescription)
+            throw error
         }
     }
 
@@ -218,6 +330,7 @@ struct StudioRelease: Equatable {
 
     @discardableResult
     func check(manual: Bool, now: Date = Date()) -> Task<Void, Never>? {
+        guard !progress.active else { return nil }
         if let request {
             if manual { background = false }
             return request
@@ -231,6 +344,7 @@ struct StudioRelease: Equatable {
         let id = generation
         background = !manual
         notice = nil
+        progress = .idle
         status = .checking
         let task = Task { [weak self, fetch] in
             defer { if self?.generation == id { self?.request = nil } }
@@ -247,7 +361,8 @@ struct StudioRelease: Equatable {
                 }
                 if let latest = ReleaseVersion(release.version), current < latest {
                     status = .available(release)
-                    if background && automatic { notice = release }
+                    if installOnQuit { download(release) }
+                    else if background && automatic { notice = release }
                 } else {
                     status = .current
                 }
