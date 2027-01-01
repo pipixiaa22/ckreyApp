@@ -37,7 +37,10 @@ enum CreatorBrowser: String, CaseIterable {
               let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleID) else {
             throw StudioError("请安装 Chrome、Edge、Brave、Arc 或 Chromium 并加载漫格扩展，或保存后手动上传。")
         }
-        try CreatorHost.register(browser: browser, video: video)
+        try await Task.detached {
+            try CreatorHost.register(browser: browser, video: video)
+        }.value
+        try Task.checkCancellation()
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         _ = try await NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: config)
@@ -65,23 +68,59 @@ enum CreatorPlatform: String, CaseIterable, Codable {
     }
 }
 
-/// Only the rendered images enter this private, single-use directory. The URL
-/// sent to Chrome contains a random ticket, never an image or filesystem path.
+/// Export-only fields. The schedule is an absolute instant, rounded to the
+/// minute shown in the Mac's date picker. Never store draft text in defaults.
+struct CreatorPost: Codable, Equatable {
+    var title = ""
+    var text = ""
+    var scheduledAt: Int64?
+
+    static func minute(_ date: Date) -> Int64 {
+        Int64(floor(date.timeIntervalSince1970 / 60)) * 60
+    }
+
+    func fields(for site: CreatorPlatform) -> Self? {
+        let title = site == .douyin ? title.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty && text.isEmpty && scheduledAt == nil { return nil }
+        return Self(title: title, text: text, scheduledAt: scheduledAt)
+    }
+
+    func issue(for sites: Set<CreatorPlatform>, now: Date = Date()) -> String? {
+        if sites.contains(.douyin) && title.utf16.count > 20 { return "抖音标题最多 20 字。" }
+        let limit = sites.contains(.kuaishou) ? 500 : 1000
+        if text.utf16.count > limit { return "作品描述最多 \(limit) 字，请缩短后再导出。" }
+        if let scheduledAt {
+            let delay = Double(scheduledAt) - now.timeIntervalSince1970
+            if delay <= 0 || scheduledAt % 60 != 0 { return "请选择晚于当前时间的发布时刻。" }
+            if sites.contains(.douyin) && !(7200.0...1_209_600.0).contains(delay) {
+                return "抖音定时发布需在 2 小时后、14 天内。"
+            }
+        }
+        return nil
+    }
+}
+
+/// Only a random ticket travels in the URL. Caption and time stay in the
+/// private batch directory until the extension confirms the image count.
 struct CreatorExport {
     static let root = URL.cachesDirectory.appending(path: "MangaStudio/CreatorExports", directoryHint: .isDirectory)
     let folder: URL
     let platforms: [CreatorPlatform]
     let count: Int
     let format: OutputFormat
+    let post: CreatorPost
 
     struct Ticket: Codable {
         let platform: CreatorPlatform
         let count: Int
         let ext: String
         let expires: Date
+        var post: CreatorPost?
     }
 
-    init(platforms: Set<CreatorPlatform>, count: Int, format: OutputFormat, root: URL = root) {
+    init(platforms: Set<CreatorPlatform>, count: Int, format: OutputFormat, post: CreatorPost = .init(), root: URL = root) {
+        self.post = post
         self.platforms = CreatorPlatform.allCases.filter(platforms.contains)
         self.count = count
         self.format = format
@@ -100,6 +139,7 @@ struct CreatorExport {
     ) async throws {
         guard !platforms.isEmpty else { throw StudioError("请至少选择一个平台。") }
         try Task.checkCancellation()
+        if let issue = post.issue(for: Set(platforms)) { throw StudioError(issue) }
         for platform in platforms {
             if let message = platform.issue(count: count, format: format,
                 includesMovies: batch?.pages.contains { !$0.artwork.videos.isEmpty } == true) {
@@ -141,8 +181,10 @@ struct CreatorExport {
             }
         }
         try Task.checkCancellation()
+        if let issue = post.issue(for: Set(platforms)) { throw StudioError(issue) }
         for platform in platforms {
-            let ticket = Ticket(platform: platform, count: count, ext: format.ext, expires: Date().addingTimeInterval(30))
+            let ticket = Ticket(platform: platform, count: count, ext: format.ext, expires: Date().addingTimeInterval(30),
+                                post: post.fields(for: platform))
             try FileManager.default.createDirectory(at: channel(platform), withIntermediateDirectories: false)
             try JSONEncoder().encode(ticket).write(to: channel(platform).appendingPathComponent("ready"), options: .atomic)
         }
@@ -161,6 +203,7 @@ struct CreatorExport {
         var pending = Set(platforms)
         var errors = [String]()
         var completed = [String]()
+        var disconnected = [String]()
         while !pending.isEmpty {
             try Task.checkCancellation()
             let elapsed = start.duration(to: .now)
@@ -169,14 +212,17 @@ struct CreatorExport {
                 let dir = channel(site)
                 let connected = FileManager.default.fileExists(atPath: dir.appendingPathComponent("claimed").path)
                 if let result = try? String(contentsOf: dir.appendingPathComponent("result"), encoding: .utf8) {
-                    if result == "ok" {
+                    if result.hasPrefix("manual/") {
+                        confirmed(site)
+                        errors.append(site.title + "图片已导入，" + String(result.dropFirst(7)))
+                    } else if result == "ok" {
                         completed.append(site.title)
                         confirmed(site)
                     } else {
                         errors.append(site.title + "：" + result)
                     }
                 } else if !connected && elapsed > .seconds(20) {
-                    errors.append(site.title + "未连接。请加载或更新漫格扩展并允许访问该平台。")
+                    disconnected.append(site.title)
                 } else if elapsed > .seconds(210) {
                     errors.append(site.title + "未返回结果，请先到网页核对。")
                 } else {
@@ -190,10 +236,74 @@ struct CreatorExport {
                 try await Task.sleep(for: .milliseconds(250))
             }
         }
+        if !disconnected.isEmpty {
+            errors.append(disconnected.joined(separator: "、") + "未连接。请检查网站权限。旧版扩展需从「浏览器扩展」所示目录重新加载一次。")
+        }
         if !errors.isEmpty {
             let done = completed.isEmpty ? "" : completed.joined(separator: "、") + "已导入并取消勾选。"
             throw StudioError(done + errors.joined(separator: " "))
         }
+    }
+}
+
+/// Chrome remembers the absolute directory of an unpacked extension even
+/// when its manifest key pins the ID. Keep that directory outside the app.
+enum CreatorExtension {
+    static let origin = "chrome-extension://fmbpemildnomkandbglmfnkhlomkbfgb/"
+    static let bundled = Bundle.main.url(forResource: "DouyinImport", withExtension: nil)
+    private static let lock = NSLock()
+
+    private struct Manifest: Decodable {
+        let key: Data
+        let version: String
+    }
+
+    private static func version(at folder: URL) throws -> ReleaseVersion {
+        let file = folder.appendingPathComponent("manifest.json")
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file))
+        let alphabet = Array("abcdefghijklmnop")
+        let id = SHA256.hash(data: manifest.key).prefix(16).flatMap { [alphabet[Int($0 >> 4)], alphabet[Int($0 & 15)]] }
+        guard "chrome-extension://" + String(id) + "/" == origin, let version = ReleaseVersion(manifest.version)
+        else { throw StudioError("漫格浏览器扩展的标识或版本无效。") }
+        return version
+    }
+
+    static func folder(in support: URL) -> URL {
+        support.appendingPathComponent("MangaStudio/BrowserExtension/DouyinImport", isDirectory: true)
+    }
+
+    // Stage a complete version alongside the live folder. An older app
+    // launched side by side must never roll back a newer extension.
+    static func install(support: URL = .applicationSupportDirectory, bundled: URL? = bundled) throws -> URL {
+        guard let bundled else { throw StudioError("未找到随漫格安装的浏览器扩展。") }
+        let fm = FileManager.default
+        let target = folder(in: support)
+        return try lock.withLock {
+            let incoming = try version(at: bundled)
+            let exists = fm.fileExists(atPath: target.path)
+            if exists {
+                let installed = try version(at: target)
+                if installed > incoming || (installed == incoming && fm.contentsEqual(atPath: bundled.path, andPath: target.path)) {
+                    return target
+                }
+            }
+            let parent = target.deletingLastPathComponent()
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            let staged = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            defer { try? fm.removeItem(at: staged) }
+            try fm.copyItem(at: bundled, to: staged)
+            if exists {
+                _ = try fm.replaceItemAt(target, withItemAt: staged)
+            } else {
+                try fm.moveItem(at: staged, to: target)
+            }
+            return target
+        }
+    }
+
+    @MainActor static func reveal() async throws {
+        let folder = try await Task.detached { try install() }.value
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 }
 
@@ -203,44 +313,16 @@ enum CreatorHost {
     static let name = "local.mangastudio.creator"
     static let chunkSize = 512 * 1024
 
-    static var extensionFolders: [URL] {
-        guard let bundled = Bundle.main.url(forResource: "DouyinImport", withExtension: nil) else { return [] }
-        #if DEBUG
-            // A developer may already have the unpacked workspace copy loaded.
-            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("DouyinImport", isDirectory: true)
-            let fm = FileManager.default
-            let files = ["manifest.json", "base64.js", "handoff.js", "open.js", "upload.js", "video.js", "video-input.js", "import.js", "import.html"]
-            let matches = files.allSatisfy {
-                fm.contentsEqual(atPath: source.appendingPathComponent($0).path,
-                                 andPath: bundled.appendingPathComponent($0).path)
-            }
-            return matches ? [source, bundled] : [bundled]
-        #else
-            return [bundled]
-        #endif
-    }
-
-    // Chrome derives an unpacked extension's ID from its absolute install path.
-    static func origin(_ folder: URL) -> String {
-        let digest = SHA256.hash(data: Data(folder.standardizedFileURL.path.utf8))
-        let alphabet = Array("abcdefghijklmnop")
-        let id = digest.prefix(16).flatMap { [alphabet[Int($0 >> 4)], alphabet[Int($0 & 15)]] }
-        return "chrome-extension://" + String(id) + "/"
-    }
-
     static func register(browser: CreatorBrowser, video: Bool, support: URL = .applicationSupportDirectory,
-                         folders: [URL] = extensionFolders, executable: URL? = Bundle.main.executableURL) throws {
+                         bundled: URL? = CreatorExtension.bundled, executable: URL? = Bundle.main.executableURL) throws {
         let name = video ? "local.mangastudio.film" : Self.name
-        let origins = folders.map(origin)
-        guard !origins.isEmpty, let executable else {
-            throw StudioError("未找到随漫格安装的浏览器扩展。")
-        }
+        guard let executable else { throw StudioError("未找到漫格应用。") }
+        _ = try CreatorExtension.install(support: support, bundled: bundled)
         let hosts = browser.hosts(in: support)
         try FileManager.default.createDirectory(at: hosts, withIntermediateDirectories: true)
         let manifest: [String: Any] = [
             "name": name, "description": video ? "漫格视频导入" : "漫格图文导入", "path": executable.path,
-            "type": "stdio", "allowed_origins": origins
+            "type": "stdio", "allowed_origins": [CreatorExtension.origin]
         ]
         let data = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
         try data.write(to: hosts.appendingPathComponent(name + ".json"), options: .atomic)
@@ -302,7 +384,7 @@ enum CreatorHost {
             if message.hasPrefix("error/") { status = String(message.dropFirst(6)) }
             guard message == command else { throw StudioError(status) }
         }
-        try write(["count": ticket.count, "ext": ticket.ext], to: output)
+        try write(["count": ticket.count, "ext": ticket.ext, "hasPost": ticket.post != nil], to: output)
         for index in 1...ticket.count {
             let url = folder.deletingLastPathComponent().appendingPathComponent("\(index).\(ticket.ext)")
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -323,7 +405,24 @@ enum CreatorHost {
         try expect("send")
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         try write(["send": true], to: output)
-        try expect("done")
+        if let post = ticket.post {
+            let command = try read(input)
+            if command.hasPrefix("error/") { status = String(command.dropFirst(6)); return }
+            // An older worker can finish the images before it refreshes.
+            if command == "done" {
+                status = "manual/扩展尚未更新，请在网页补填发布信息。"
+                return
+            }
+            guard command == "post", FileManager.default.fileExists(atPath: folder.path) else { return }
+            status = "manual/请在网页核对发布信息。"
+            let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(post))
+            try write(["post": fields], to: output)
+            let receipt = try read(input)
+            if receipt.hasPrefix("manual/") { status = receipt; return }
+            guard receipt == "filled" else { return }
+        } else {
+            try expect("done")
+        }
         status = "ok"
     }
 }

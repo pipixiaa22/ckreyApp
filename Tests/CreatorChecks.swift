@@ -10,6 +10,22 @@ extension Checks {
         try check(dy.issue(count: 1, format: .movie, includesMovies: false) != nil)
         try check(ks.issue(count: 2, format: .png, includesMovies: true) != nil)
 
+        let now = Date()
+        let time = CreatorPost.minute(now.addingTimeInterval(10800))
+        let post = CreatorPost(title: "只给抖音", text: "第一行\n#二次元漫画 #原创剧情", scheduledAt: time)
+        try check(post.issue(for: [dy, ks]) == nil && time % 60 == 0)
+        try check(CreatorPost(scheduledAt: CreatorPost.minute(now)).issue(for: [dy], now: now) != nil)
+        try check(CreatorPost(scheduledAt: time-7200).issue(for: [dy,ks], now: now) != nil)
+        try check(CreatorPost(scheduledAt: time+14*86400).issue(for: [dy], now: now) != nil)
+        try check(CreatorPost(scheduledAt: time-7200).issue(for: [ks], now: now) == nil)
+        try check(CreatorPost(title: String(repeating: "一", count: 21)).issue(for: [dy]) != nil)
+        try check(CreatorPost(title: "只给抖音").fields(for: ks) == nil)
+        try check(CreatorPost(text: "  \n").fields(for: dy) == nil)
+        for (limit, sites) in [(500, Set([ks,dy])), (500, [ks]), (1000, [dy])] {
+            let full = String(repeating: "文", count: limit)
+            try check(CreatorPost(text: full).issue(for: sites) == nil)
+            try check(CreatorPost(text: full + "字").issue(for: sites) != nil)
+        }
         let renderer = Renderer(doc: book.pages[1].artwork, sources: bank)
         let style = FrameDesign(style: 2, caption: "测试", factor: 0.6)
         let single = CreatorExport(platforms: [ks], count: 1, format: .jpeg, root: root)
@@ -21,10 +37,17 @@ extension Checks {
         try check((try? CreatorHost.claim("douyin/" + single.folder.lastPathComponent, root: root)) == nil)
         try check((try? CreatorHost.claim("kuaishou/../x", root: root)) == nil)
 
-        let job = CreatorExport(platforms: [ks, dy], count: 3, format: .png, root: root)
+        let job = CreatorExport(platforms: [ks, dy], count: 3, format: .png, post: post, root: root)
         defer { job.remove() }
         try await job.prepare(current: renderer, batch: book, style: style, quality: 1) { _ in }
         try check(job.urls.map(\.host) == ["creator.douyin.com", "cp.kuaishou.com"])
+        for site in [dy, ks] {
+            let data = try Data(contentsOf: job.channel(site).appendingPathComponent("ready"))
+            let payload = try JSONDecoder().decode(CreatorExport.Ticket.self, from: data)
+            try check(payload.post?.text == post.text && payload.post?.scheduledAt == time)
+            try check(payload.post?.title == (site == dy ? post.title : ""))
+        }
+        try check(job.urls.allSatisfy { $0.fragment == "mange-" + job.folder.lastPathComponent })
         for (i, page) in book.pages.enumerated() {
             let rendered = try Data(contentsOf: job.folder.appendingPathComponent("\(i+1).png"))
             try check(try rendered == style.imageData(Renderer(doc: page.artwork, sources: bank),
@@ -38,7 +61,7 @@ extension Checks {
         let target = "douyin/" + job.folder.lastPathComponent
         let input = root.appendingPathComponent("native.in"), output = root.appendingPathComponent("native.out")
         var frames = Data()
-        for command in [target, "next", "next", "next", "next", "send", "done"] {
+        for command in [target, "next", "next", "next", "next", "send", "post", "filled"] {
             let body = try JSONEncoder().encode(command)
             var length = UInt32(body.count)
             frames.append(withUnsafeBytes(of: &length) { Data($0) })
@@ -60,7 +83,8 @@ extension Checks {
             defer { replies.removeFirst(size) }
             return try JSONSerialization.jsonObject(with: replies.prefix(size)) as? [String: Any] ?? [:]
         }
-        try check(try reply()["count"] as? Int == 3)
+        let header = try reply()
+        try check(header["count"] as? Int == 3 && header["hasPost"] as? Bool == true && header["post"] == nil)
         for i in 1...3 {
             var image = Data()
             while true {
@@ -73,7 +97,9 @@ extension Checks {
             }
             try check(try image == Data(contentsOf: job.folder.appendingPathComponent("\(i).png")))
         }
-        try check(try reply()["send"] as? Bool == true && replies.isEmpty)
+        try check(try reply()["send"] as? Bool == true)
+        let fields = try reply()["post"] as? [String: Any]
+        try check(fields?["text"] as? String == post.text && fields?["scheduledAt"] as? Int64 == time && replies.isEmpty)
         _ = try CreatorHost.claim("kuaishou/" + job.folder.lastPathComponent, root: root)
         try Data("测试错误".utf8).write(to: job.channel(ks).appendingPathComponent("result"))
         var completed = Set<CreatorPlatform>()
@@ -82,6 +108,14 @@ extension Checks {
             throw StudioError("Should report partial failure")
         } catch {
             try check(error.localizedDescription.contains("快手：测试错误") && completed == [dy])
+        }
+        try Data("manual/时间需手动填写".utf8).write(to: job.channel(ks).appendingPathComponent("result"))
+        completed = []
+        do {
+            try await job.waitForResults(phase: { _ in }, confirmed: { completed.insert($0) })
+            throw StudioError("应提示手动补填")
+        } catch {
+            try check(completed == [dy,ks] && error.localizedDescription.contains("时间需手动填写"))
         }
         job.remove()
         try check(!fm.fileExists(atPath: job.folder.path))

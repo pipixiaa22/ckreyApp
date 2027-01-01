@@ -149,8 +149,9 @@ struct FilmExportSheet: View {
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 HStack {
                     Button("定位浏览器扩展") {
-                        if let folder = CreatorHost.extensionFolders.first {
-                            NSWorkspace.shared.activateFileViewerSelecting([folder])
+                        Task {
+                            do { try await CreatorExtension.reveal() }
+                            catch { delivery.error = error.localizedDescription }
                         }
                     }
                     Button(expanded ? "收起分站码率" : "分站码率…") { expanded.toggle() }

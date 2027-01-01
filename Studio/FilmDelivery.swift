@@ -202,7 +202,7 @@ import Foundation
                     return true
                 }
                 if began.duration(to: .now) > .seconds(50) {
-                    states[channel.platform] = "未连接，请检查登录、上传入口和扩展版本。"
+                    states[channel.platform] = "未连接，请检查登录和网站权限。旧版扩展需从「定位浏览器扩展」所示目录重新加载一次。"
                     return true
                 }
                 return false

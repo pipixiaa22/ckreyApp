@@ -28,7 +28,9 @@ const userDataDir = path.join(scratch, "Profile");
 const executablePath = path.join(tools, "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const app = path.join(scratch, "漫格.app/Contents");
 await fs.cp(path.resolve(".build/Build/Products/Debug/漫格.app/Contents"), app, {recursive:true});
-const extension = path.join(app, "Resources/DouyinImport");
+// The extension survives moving or replacing the app bundle.
+const extension = path.join(scratch, "Application Support/MangaStudio/BrowserExtension/DouyinImport");
+await fs.cp(path.join(app, "Resources/DouyinImport"), extension, {recursive:true});
 if (variant === "base64" || variant === "json") {
   const helpers = path.join(extension,"base64.js");
   await fs.writeFile(helpers, "delete Uint8Array.fromBase64; delete Uint8Array.prototype.toBase64;\n" +
@@ -40,13 +42,17 @@ if (variant === "json") {
   delete manifest.message_serialization;
   await fs.writeFile(file, JSON.stringify(manifest));
 }
-const extensionID = createHash("sha256").update(extension).digest("hex").slice(0, 32)
+const manifest = JSON.parse(await fs.readFile(path.join(extension, "manifest.json"), "utf8"));
+const extensionID = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32)
   .replace(/[0-9a-f]/g, n => "abcdefghijklmnop"[parseInt(n, 16)]);
+assert.equal(extensionID, "fmbpemildnomkandbglmfnkhlomkbfgb");
 const hosts = path.join(userDataDir, "NativeMessagingHosts");
 await fs.mkdir(hosts, {recursive:true});
 const host = {name:"local.mangastudio.film", description:"isolated video check",
   path:path.join(app,"MacOS/漫格"), type:"stdio",allowed_origins:["chrome-extension://" + extensionID + "/"]};
 await fs.writeFile(path.join(hosts, host.name + ".json"), JSON.stringify(host));
+const imageHost = {...host, name:"local.mangastudio.creator"};
+await fs.writeFile(path.join(hosts, imageHost.name + ".json"), JSON.stringify(imageHost));
 const browser = await puppeteer.launch({
   executablePath, userDataDir, headless:true, enableExtensions:variant === "legacy" ? true : [extension], pipe:true,
   env:{...process.env, MANGA_STUDIO_TEST_ROOT:scratch},
@@ -75,7 +81,94 @@ const instant = () => Date.now() / 1000 - 978307200;
 const allSizes = (process.env.FILM_SIZES || "50,500,1000").split(",").map(Number);
 let worker;
 let rendererFloor = new Map();
-const diskKiB = () => Number(execFileSync("/usr/bin/du", ["-sk",userDataDir], {encoding:"utf8"}).split(/\s/)[0]);
+function diskKiB() {
+  // Chrome atomically rotates temporary preferences while du walks the profile.
+  for (let attempt = 0; ; ++attempt) {
+    try {
+      return Number(execFileSync("/usr/bin/du", ["-sk",userDataDir],
+        {encoding:"utf8", stdio:"pipe", env:{...process.env, LC_ALL:"C"}}).split(/\s/)[0]);
+    } catch (error) {
+      if (attempt >= 2 || !error.stderr?.includes("No such file or directory")) throw error;
+    }
+  }
+}
+
+function draftForm(dy, occupied) {
+  return '<form id="draft" hidden onsubmit="window.published=true;return false"><section>作品描述' +
+    (dy ? '<input id="title" placeholder="添加作品标题"><div class="zone-container" contenteditable="true" id="desc"></div>' :
+      '<textarea id="desc" placeholder="添加合适的话题和描述，作品更容易获得推荐～"></textarea>') +
+    '</section><section>发布时间<label><input name=timing type=radio checked>立即发布</label>' +
+    (dy ? '<div><input type="checkbox" id="scheduled"><span>定时发布</span></div>' :
+      '<label class="ant-radio-wrapper"><input name=timing type=radio id="scheduled">定时发布</label>') +
+    '<input hidden id="when" class="' + (dy ? "semi-input" : "ant-calendar-input") +
+    '" placeholder="' + (dy ? "日期和时间" : "选择日期时间") + '"></section>' +
+    '<input id="other" placeholder="搜索音乐"><button onclick="window.published=true">发布</button></form>' +
+    '<script>const input=document.querySelector("#when"), choice=document.querySelector("#scheduled");' +
+    'window.published=false;window.committed="";choice.addEventListener("change",()=>input.hidden=false);' +
+    'input.onkeydown=e=>{if(e.key==="Enter")window.committed=input.value};input.onblur=()=>input.value=window.committed;' +
+    (occupied ? 'if (desc.isContentEditable) desc.innerText="已有描述";else desc.value="已有描述";' : '') +
+    '</script>';
+}
+
+// Exercise the real document_start scripts and both native ports together.
+// Only local synthetic upload controls see the bundled test images.
+async function testImageHandoff(upgrade, mode = "empty") {
+  const scheduledAt = Math.floor(Date.now()/60000 + 180)*60;
+  const text = "试读第 1 话\n#原创剧情 #二次元漫画";
+  const occupied = mode === "occupied";
+  const id = uuid(), root = path.join(scratch, "CreatorExports", id);
+  await fs.mkdir(root, {recursive:true, mode:0o700});
+  for (let i = 1; i <= 4; i++) {
+    await fs.copyFile(path.join(extension, "sample/0" + ((i-1)%3+1) + ".png"), path.join(root, i + ".png"));
+  }
+  const pages = await Promise.all(["douyin","kuaishou"].map(async site => {
+    const folder = path.join(root, site);
+    await fs.mkdir(folder);
+    const dy = site === "douyin";
+    const post = mode === "empty" ? undefined : {title:dy ? "抖音专用" : "", text, scheduledAt};
+    await fs.writeFile(path.join(folder, "ready"), JSON.stringify({platform:site, count:4, ext:"png", expires:instant()+30, post}));
+    const dest = dy ? "https://creator.douyin.com/creator-micro/content/upload?default-tab=3" :
+      "https://cp.kuaishou.com/article/publish/video?tabType=2";
+    const body = '<body><main>' + (dy ? '上传图文<input type=file accept="image/png" multiple>' : '拖拽图片到此') +
+      '</main>' + draftForm(dy, occupied) + '<script>const zone=document.querySelector("main");window.batches=[];zone.addEventListener("' + (dy ? 'change' : 'drop') + '",e=>{' +
+      'const names=Array.from((e.dataTransfer||e.target).files,f=>f.name);batches.push(names);' +
+      (dy ? 'history.pushState({},"","/creator-micro/content/post/image");zone.innerText="已添加 "+names.length+" 张图片"' :
+        'zone.innerText=names.length+" / 31"') + ';draft.hidden=false})</script></body>';
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on("request", r => r.url().split("#")[0] === dest ?
+      r.respond({contentType:"text/html; charset=utf-8",body}) : r.abort());
+    await page.goto(dest + "#mange-" + id);
+    return {page, folder, dy};
+  }));
+  if (upgrade) {
+    const staged = extension + ".next";
+    await fs.cp(extension, staged, {recursive:true});
+    await fs.writeFile(path.join(staged,"manifest.json"), JSON.stringify({...manifest,version:"90.0.0"}));
+    await fs.rename(extension, extension + ".old");
+    await fs.rename(staged, extension);
+  }
+  for (const {page, folder, dy} of pages) {
+    const result = path.join(folder, "result");
+    for (let i = 0; i < 100 && !await read(result); ++i) await wait(100);
+    const state = await page.evaluate(() => ({
+      text:desc.isContentEditable ? desc.innerText : desc.value, scheduled:scheduled.checked, time:window.committed,
+      title:document.querySelector("#title")?.value || "", published:window.published, other:other.value
+    }));
+    const stamp = new Date(scheduledAt*1000);
+    const local = new Date(stamp.getTime()-stamp.getTimezoneOffset()*60000).toISOString().slice(0,16).replace("T"," ");
+    assert.deepEqual(state, {
+      text:occupied ? "已有描述" : mode === "empty" ? "" : text, scheduled:mode !== "empty",
+      time:mode === "empty" ? "" : local + (dy ? "" : ":00"), title:dy && mode !== "empty" ? "抖音专用" : "",
+      published:false, other:""
+    }, (dy ? "抖音" : "快手") + " " + await read(result) + " " + JSON.stringify(state));
+    if (occupied) assert.match(await read(result), /^manual\/.*作品描述/);
+    else assert.equal(await read(result), "ok", folder);
+    assert.deepEqual(await page.evaluate(()=>window.batches), [["01.png","02.png","03.png","04.png"]]);
+    await page.close();
+  }
+  console.log("Dual image handoff verified", upgrade ? "during upgrade" : "stable", mode);
+}
 
 async function testImages(native) {
   const url = "https://creator.douyin.com/creator-micro/content/upload?default-tab=3";
@@ -256,6 +349,23 @@ try {
   assert.equal(await worker.evaluate(() => globalThis.jsonTests),["json","legacy"].includes(variant) ? allSizes.length*2 : 0);
   await test("kuaishou",allSizes[0],"fail");
   for (const mode of ["cancel","switch","occupied","login","limit","reload"]) await test("douyin",allSizes[0],mode);
+  if (variant === "native") {
+    // Only this temporary Chrome for Testing profile. The first command-line
+    // load works without developer mode, but reloading an unpacked build needs it.
+    const settings = await browser.newPage();
+    await settings.goto("chrome://extensions/");
+    const toggle = await settings.waitForSelector("extensions-manager >>> extensions-toolbar >>> #devMode");
+    if (!await toggle.evaluate(el => el.checked)) await toggle.click();
+    await settings.waitForFunction(el => el.checked, {timeout:3000}, toggle);
+    await settings.close();
+    await testImageHandoff(false, "occupied");
+    await testImageHandoff(true);
+    const updated = await browser.waitForTarget(t => t !== target && t.type() === "service_worker" && t.url() === target.url(),
+      {timeout:12000});
+    const next = await updated.worker();
+    assert.equal(await next.evaluate(() => chrome.runtime.getManifest().version), "90.0.0");
+    await testImageHandoff(false, "shared");
+  }
 } finally {
   await browser.close();
   if (!process.env.FILM_KEEP_PROFILE) await fs.rm(scratch, {recursive:true,force:true});

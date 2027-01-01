@@ -5,7 +5,7 @@ import SwiftUI
 @main enum StudioLauncher {
     @MainActor static func main() {
         if let origin = CommandLine.arguments.dropFirst().first, origin.hasPrefix("chrome-extension://") {
-            guard CreatorHost.extensionFolders.map(CreatorHost.origin).contains(origin) else { exit(1) }
+            guard origin == CreatorExtension.origin else { exit(1) }
             signal(SIGPIPE, SIG_IGN)
             do {
                 #if DEBUG
@@ -222,6 +222,11 @@ struct StudioRoot: View {
         }
         .task {
             guard !MangaStudioApp.isMeasuring, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil else { return }
+            await Task.detached(priority: .background) {
+                if FileManager.default.fileExists(atPath: CreatorExtension.folder(in: .applicationSupportDirectory).path) {
+                    _ = try? CreatorExtension.install() // Registration retries and reports any error.
+                }
+            }.value
             while !Task.isCancelled {
                 await Task.detached(priority: .background) { FilmTransfer.sweep() }.value
                 do { try await Task.sleep(for: .seconds(3600)) } catch { return }

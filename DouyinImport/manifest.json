@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "漫格 · 图文与视频导入",
-  "version": "0.4.0",
-  "description": "接收漫格导出的图片或视频，导入抖音、快手创作者中心。不会自动发布。",
+  "version": "0.6.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuQcKMA+g6T2hDHZC6/djH/BQiMX1f1Fk9JE641FJmkvXf0z43kUvrGi/+nVZet62rXqeZIUKacwyDsselH61gZbIbd6CxZRXBwSkAmzeJQ3+smGwKeNsNvKYMsE7/AbUBhzl/MigzU+pos0CQ7zNBPwhMkFYeyLC29o2vgq67kkzH1kdoVvYq6eKkG7FUOpDurbdDbNgYNyRpihTVwMYHq1Snz2iH3X3WcGpc4K4PR+WW2aGNNmtZOQYjrY2T4kF0Jzi33Dp2OHV1kwWg1qeLBIfIcTjT0aC+92JeYo07HX1PPFsr/dZhZviwEq+Tmq857EdtYTy2awgKBAl0gfo6QIDAQAB",
+  "description": "接收漫格导出的图片或视频，导入抖音、快手创作者中心，可预填图文描述和发布时间。不会自动发布。",
   "message_serialization": "structured_clone",
   "permissions": ["scripting", "nativeMessaging", "alarms"],
   "host_permissions": ["https://creator.douyin.com/*", "https://cp.kuaishou.com/*"],

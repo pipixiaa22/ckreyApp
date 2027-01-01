@@ -161,6 +161,7 @@ struct ExportSheet: View {
     @State private var seriesName: String
     @State private var toPlatform = false
     @State private var platforms: Set<CreatorPlatform> = [.douyin]
+    @State private var post = CreatorPost()
     @State private var editingOrder = false
     @State private var transferPhase: String?
     @State private var usePageNames = false
@@ -209,6 +210,14 @@ struct ExportSheet: View {
         #if DEBUG
             let requested = initialPlan ?? DebugTour.testPlan
             if DebugTour.active { _directory = State(initialValue: studio.library.root.path) }
+            if DebugTour.active && ProcessInfo.processInfo.environment["MANGA_STUDIO_EXPORT_CHECK"] == "1" {
+                _toPlatform = State(initialValue: true)
+                _platforms = State(initialValue: [.douyin, .kuaishou])
+                let tomorrow = Calendar.current.nextDate(after: Calendar.current.startOfDay(for: Date()).addingTimeInterval(86400),
+                    matching: DateComponents(hour: 18, minute: 0), matchingPolicy: .nextTime)
+                _post = State(initialValue: CreatorPost(title: "漫格功能测试", text: "漫格功能测试",
+                                                       scheduledAt: tomorrow.map(CreatorPost.minute)))
+            }
         #else
             let requested = initialPlan
         #endif
@@ -243,6 +252,7 @@ struct ExportSheet: View {
     private var platformIssue: String? {
         guard toPlatform else { return nil }
         if platforms.isEmpty { return "请至少选择一个平台。" }
+        if let problem = post.issue(for: platforms) { return problem }
         guard !selected.isEmpty else { return nil }
         let pages = selected
         for site in selectedSites {
@@ -262,14 +272,15 @@ struct ExportSheet: View {
                 Text("可多选").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    if let folder = CreatorHost.extensionFolders.first {
-                        NSWorkspace.shared.activateFileViewerSelecting([folder])
+                    Task {
+                        do { try await CreatorExtension.reveal() }
+                        catch { self.error = error.localizedDescription }
                     }
                 } label: {
                     Label("浏览器扩展", systemImage: "puzzlepiece.extension")
                 }
                 .buttonStyle(.link).font(.caption)
-                .help("在 浏览器扩展管理页选择「加载未打包的扩展程序」，选取此文件夹。")
+                .help("在浏览器中加载此文件夹一次。以后升级漫格时会自动更新扩展。")
             }
             CreatorBrowserPicker().frame(maxWidth: .infinity, alignment: .leading)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -386,6 +397,10 @@ struct ExportSheet: View {
                     Divider().padding(.horizontal, 5)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 11) {
+                            if toPlatform {
+                                CreatorPostFields(post: $post, sites: platforms)
+                                Divider()
+                            }
                             if studio.publication.multi { scopeControls }
                             if canPublish {
                                 StudioTabs(title: "输出方式", options: layouts, selection: $layout) { option in
@@ -482,7 +497,7 @@ struct ExportSheet: View {
                     if let platformIssue {
                         Text(platformIssue).foregroundStyle(.orange)
                     } else if toPlatform {
-                        Label("将导入\(selectedSites.map(\.title).joined(separator: "、"))的图文编辑页，不会自动发布。", systemImage: "arrow.up.forward.app")
+                        Label("将导入\(selectedSites.map(\.title).joined(separator: "、"))，请在网页核对并点击发布。", systemImage: "arrow.up.forward.app")
                             .foregroundStyle(.secondary)
                     } else if movie && format != .movie && !multiple {
                         Text("将导出当前视频帧").foregroundStyle(.secondary)
@@ -761,7 +776,7 @@ struct ExportSheet: View {
         let q = quality / 100
         if toPlatform {
             guard platformIssue == nil else { return }
-            let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen)
+            let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen, post: post)
             runExport {
                 defer { job.remove() }
                 let worker = Task.detached(priority: .userInitiated) {
@@ -786,7 +801,7 @@ struct ExportSheet: View {
                     platforms.subtract(completed)
                     throw error
                 }
-                studio.status = "已将 \(job.count) 张图片导入\(job.names)，尚未发布"
+                studio.status = "已将 \(job.count) 张图片导入\(job.names)，请在网页核对后发布"
             }
             return
         }
@@ -864,5 +879,53 @@ struct ExportSheet: View {
             progress = nil
             task = nil
         }
+    }
+}
+
+/// Ephemeral fields shared by the selected image destinations only.
+private struct CreatorPostFields: View {
+    @Binding var post: CreatorPost
+    let sites: Set<CreatorPlatform>
+    private var limit: Int { sites.contains(.kuaishou) ? 500 : 1000 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if sites.contains(.douyin) {
+                HStack {
+                    Text("抖音标题").font(.headline)
+                    TextField("选填", text: $post.title)
+                        .textFieldStyle(.roundedBorder).accessibilityLabel("抖音标题")
+                    counter(post.title, 20)
+                }
+            }
+            HStack {
+                Text("作品描述").font(.headline)
+                if sites.count > 1 { Text("两站共用").foregroundStyle(.secondary).font(.caption) }
+                Spacer()
+                counter(post.text, limit)
+            }
+            TextField("写下作品描述或 #话题（选填）", text: $post.text, axis: .vertical)
+                .lineLimit(3...6).textFieldStyle(.roundedBorder).accessibilityLabel("作品描述")
+            Toggle("定时发布", isOn: Binding(
+                get: { post.scheduledAt != nil },
+                set: { enabled in
+                    post.scheduledAt = enabled ? CreatorPost.minute(Date().addingTimeInterval(10800)) : nil
+                }
+            )).toggleStyle(.switch).controlSize(.small)
+            if let instant = post.scheduledAt {
+                DatePicker("发布时间", selection: Binding(
+                    get: { Date(timeIntervalSince1970: TimeInterval(instant)) },
+                    set: { post.scheduledAt = CreatorPost.minute($0) }
+                ), displayedComponents: [.date, .hourAndMinute])
+                .datePickerStyle(.field)
+                Text(sites.contains(.douyin) ? "Mac 本地时间，抖音支持 2 小时后至 14 天内。需在网页点击发布才生效。" : "按 Mac 本地时间预填。需在网页点击发布才生效。")
+                    .fixedSize(horizontal: false, vertical: true).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func counter(_ value: String, _ limit: Int) -> some View {
+        Text("\(value.utf16.count)/\(limit)").monospacedDigit().font(.caption)
+            .foregroundStyle(value.utf16.count > limit ? Color.red : Color.secondary)
     }
 }

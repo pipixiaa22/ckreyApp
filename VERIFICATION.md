@@ -1,5 +1,37 @@
 # 漫格验收记录
 
+## 1.5.2 · 构建 9 · 图文预填与墨猫图标
+
+- 包含固定 ID 的扩展 0.6.0、图文描述与时间预填、单版本本地打包。保留两站各自手动发布的流程。已从暂存区导出的源码运行 `Scripts/test.sh -O -j 4`，全部原生检查通过。隔离窗口的 `Scripts/ui-test.sh`、`--workflow`、`--film` 和 `FILM_SIZES=50 node Tests/film_chrome.mjs` 通过。图文真实页面的复测见下方记录。
+- 1.5.1 标签引用旧版气泡图标。1.5.2 将「墨猫」的 Icon Composer 工程、图层、配套 ICNS 和 Xcode 配置一起纳入源码。`Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Tests/package.sh` 与 `Scripts/package.sh --built` 通过。用 NSWorkspace 分别读取 Debug、分发应用和只读挂载镜像中的应用图标，三份 512 × 512 预览一致，均为黄色背景的「墨猫」。`python3 Tests/startup.py` 五次首帧中位数 394.41 ms，最高 826.12 ms。
+- 本地发行产物为 `dist/漫格.app` 与 `dist/漫格.dmg`。系统最低版本 15.0，包含 arm64 和 x86_64。本机签名与镜像校验通过，未做 Apple 公证。在 Apple Silicon 上验证，未在 Intel 实机运行。镜像内应用、说明、许可证及扩展与本地一致，包含 6 个示例。发行附件 `MangaStudio-1.5.2.dmg` 共 42,256,393 字节，SHA-256 为 `51e1c207cc89cdd3c168744df14bae6afc4cbd5697fe6907b3b1993790261cc2`。
+
+## 本地单版本打包 · 2027-01-01
+
+**已执行[本地打包硬性规定](AGENTS.md#本地打包硬性规定)。** 本地发行路径固定为 `dist/漫格.app` 和 `dist/漫格.dmg`。下文提及的版本目录、功能目录、并排打包参数均为历史记录，现已停用。
+
+- `Scripts/build.sh Release` 和 `Scripts/test.sh -O` 均通过。打包回归运行 [`Tests/package.sh`](Tests/package.sh)。在隔离目录模拟镜像替换失败，旧应用及镜像均恢复。连续打包两次后均只保留一套发行产物，无打包暂存目录。旧版并排参数被拒绝，手稿和符号链接指向的文件均保留。
+- 运行 [`Scripts/package.sh --built`](Scripts/package.sh)。清理 1.5.1 及图文预填子目录，根目录只余一套应用和镜像。验证 arm64 与 x86_64、本机签名和镜像完整性。只读挂载后比对应用包与使用说明，均一致。此次镜像 SHA-256 为 `318ea0773f74579a94b1ba81d877f7cf08e63ca3ba2b8c75b56f6342d1688cf5`。
+- 将本机 Chrome 的图文和视频原生消息清单指向固定路径，保留 0.6.0 的扩展 ID。将清单复制到隔离 Chrome 159，使用打包后的应用验证双站图文的共用描述和时间、保护既有描述、只传图片三种情况。未访问真实发布页。
+
+## E01-2 · 图文描述与定时预填 · 扩展 0.6.0 · 2027-01-01
+
+**双站实测通过，保留网页手动发布。** 在「导出成品 → 其他平台」填写共用描述、可选的抖音标题及时间。扩展在图片张数核对成功后，通过原生消息获取发布信息，只填入本次回执对应的编辑页。表单内容不写入项目文件。单项填入失败会提示补填，确认已收到图片的平台取消勾选。
+
+- 使用隔离 Debug 项目库和随附的 3 张 1800 × 2400 PNG，经用户确认后在 Chrome 159 实测。快手编辑页显示 3 张、描述“漫格功能测试”和 2027-01-02 18:00，切换标签后仍保留。首次双站实测中，抖音标题及正文正确，定时选项未切换，漫格提示补填。按页面使用的复选框和相邻文字调整定位后，单独复测抖音。页面显示 3 张、相同标题和描述，定时选项已选中，关闭日期面板后仍为 2027-01-02 18:00。两个平台均未点击发布，未创建平台定时任务。测试页可能被网站自动保存为草稿。
+- [原生检查](Tests/CreatorChecks.swift)覆盖标题与正文上限、平台分流、过期时间、抖音 2 小时至 14 天窗口、文案不进入链接、批次清理和需要人工补填时避免重传。[Chrome 隔离测试](Tests/film_chrome.mjs)覆盖两站空白字段、多行中文与话题、已有描述保护、日期控件回读、只交接图片以及不触发提交。
+- 构建并运行 `Scripts/build.sh Debug`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --workflow`、`Scripts/test.sh -O`、`FILM_SIZES=50 node Tests/film_chrome.mjs`、`Scripts/build.sh Release`。要看界面，可将 `MANGA_STUDIO_TEST_ROOT` 设为全新临时目录，设置 `MANGA_STUDIO_UI_CHECK=1 MANGA_STUDIO_EXPORT_CHECK=1` 启动 Debug 可执行文件，自动打开示例导出面板，不自动上传。
+- 为保留正在运行的旧构建，使用独立暂存目录运行 `Scripts/package.sh --built`。新包在 `dist/漫格-图文预填/`，arm64 和 x86_64，本机签名及镜像校验通过。`python3 Tests/startup.py` 5 次首帧中位数 435.60 ms，最高 1159.48 ms。
+
+## E01-2 · 多平台连接修复 · 扩展 0.5.0 · 2027-01-01
+
+**已通过本机和隔离浏览器验证。** 0.4.0 从工程目录加载时，发行版按应用包内路径注册了不同的 ID。隔离复现中 Chrome 拒绝原生连接，两站的任务均停在 `ready`。0.5.0 使用 [manifest 公钥](DouyinImport/manifest.json) 固定 ID 为 `fmbpemildnomkandbglmfnkhlomkbfgb`。图文、视频清单和启动入口只接受这个 ID，仍需一次性任务凭证。扩展从应用支持目录加载，迁移步骤见 [README](README.md#导入抖音和快手图文编辑页)。
+
+1. 运行 `Scripts/build.sh Debug`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --film`，示例工程、编辑窗口和视频工作台通过。`Scripts/test.sh -O` 全部通过。[注册检查](Tests/PublishingChecks.swift)覆盖五种浏览器的两类原生消息清单、应用路径变化、原地升级、拒绝降级及缺失或错误的公钥。
+2. 准备 Chrome for Testing 和 puppeteer-core（默认在 `.build/film-dev/browser`），运行 `FILM_SIZES=50 node Tests/film_chrome.mjs`。Chrome 159.0.8154.112 的隔离配置下，原生、Base64 回退和 JSON 三种模式通过。两站各传 50 MB 视频样本，交接 2.37 至 2.58 秒，覆盖取消、账号切换、已有草稿等分支。原生模式额外在双站图文交接中替换扩展目录，等待扩展自行切换到测试版本 90.0.0，再发起第二批。每批两站各收到 4 张且顺序正确，无重复。开发者模式必须保持开启。
+3. `Scripts/build.sh Release`、`Scripts/package.sh --built` 生成 `dist/漫格.app` 和 `dist/漫格.dmg`，arm64 与 x86_64，本机签名及镜像校验通过。保留原有 `dist/漫格-1.5.1/`。运行 `python3 Tests/startup.py`，5 次首帧中位数 310.60 ms，最高 807.60 ms。
+4. 本机 Chrome 已从固定目录启用 0.5.0，停用旧副本，确认抖音和快手权限开启。将正式构建的图文注册清单复制到隔离配置，使用实际安装目录和打包后的应用复测，两个模拟页面均回执 `ok`，各收 4 张。未上传至真实平台。其他浏览器仅做注册清单测试。
+
 ## 1.5.1 · 构建 8 · GitHub 软件更新
 
 `Scripts/test.sh -O` 全部原生检查通过，含软件更新、设置持久化及原有工程、图文、视频回归。

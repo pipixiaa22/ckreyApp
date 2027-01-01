@@ -90,8 +90,10 @@ function transfer(site, command, data) {
 
 async function upload(site, tabId, count, chunks, show = () => {}) {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let documentId;
   async function call(command, data = null) {
     const [reply] = await chrome.scripting.executeScript({target:{tabId},func:transfer,args:[site,command,data]});
+    if (command === "check") documentId = reply.documentId;
     return reply.result;
   }
   async function step(command, data) {
@@ -120,7 +122,7 @@ async function upload(site, tabId, count, chunks, show = () => {}) {
     if (actual === "failed") throw Error("平台提示上传失败，请检查编辑页。");
     if (actual === count) {
       show((background ? "后台导入完成" : "导入完成") + "，编辑页已添加 " + count + " 张图片。请核对顺序，尚未发布。");
-      return;
+      return documentId;
     }
   }
   throw Error("未能确认全部上传，请先检查创作页面，避免重复上传。");

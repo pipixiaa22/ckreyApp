@@ -37,7 +37,7 @@
   A00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; CLANG_ENABLE_MODULES = YES; }; name = Release; };
   A00000000000000000000008 = { isa = PBXFileSystemSynchronizedRootGroup; path = Studio; sourceTree = "<group>"; };
   A00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = folder; path = fonts; sourceTree = "<group>"; };
-  A0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = image.icns; path = icons/icon.icns; sourceTree = "<group>"; };
+  A0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = icons/icon.icon; sourceTree = "<group>"; };
   A0000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
   A0000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
   A0000000000000000000000D = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "漫格.app"; sourceTree = BUILT_PRODUCTS_DIR; };

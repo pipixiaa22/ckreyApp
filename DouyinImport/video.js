@@ -126,7 +126,7 @@ async function verifyFilm(request, digests, size) {
 }
 
 async function importFilm(site, tabId, documentId, film) {
-  const port = chrome.runtime.connectNative("local.mangastudio.film");
+  const port = connectStudio("local.mangastudio.film");
   let pending, closed = false, directory, name, sent = false, complete = false, json = false;
   port.onDisconnect.addListener(() => {
     closed = true;

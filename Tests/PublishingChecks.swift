@@ -181,22 +181,48 @@ extension Checks {
 
     private static func browserRegistration(_ root: URL) throws {
         let support = root.appendingPathComponent("mock-support")
-        let folder = root.appendingPathComponent("mock-extension")
+        let fm = FileManager.default
+        let source = URL(fileURLWithPath: "DouyinImport", isDirectory: true)
+        let moved = root.appendingPathComponent("另一个版本.app/Contents/Resources/DouyinImport", isDirectory: true)
+        try fm.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: source, to: moved)
+        let installed = try CreatorExtension.install(support: support, bundled: source)
+        try check(installed == CreatorExtension.folder(in: support))
+        try check(fm.contentsEqual(atPath: installed.path, andPath: source.path))
+        let manifest = moved.appendingPathComponent("manifest.json")
+        var next = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as! [String: Any]
+        next["version"] = "90.0.0"
+        try JSONSerialization.data(withJSONObject: next).write(to: manifest)
+        try Data("// Updated".utf8).write(to: moved.appendingPathComponent("open.js"))
+        let executable = moved.deletingLastPathComponent().appendingPathComponent("NewApp")
+        let origin = "chrome-extension://fmbpemildnomkandbglmfnkhlomkbfgb/"
+        try check(CreatorExtension.origin == origin)
         let expected: [CreatorBrowser: String] = [.chrome: "Google/Chrome", .edge: "Microsoft Edge",
             .brave: "BraveSoftware/Brave-Browser", .arc: "Google/Chrome", .chromium: "Chromium"]
         for (browser, prefix) in expected {
             for video in [true, false] {
-                try CreatorHost.register(browser: browser, video: video, support: support, folders: [folder])
+                try CreatorHost.register(browser: browser, video: video, support: support, bundled: source)
+                try CreatorHost.register(browser: browser, video: video, support: support, bundled: moved, executable: executable)
                 let name = video ? "local.mangastudio.film" : CreatorHost.name
                 let path = support.appendingPathComponent(prefix + "/NativeMessagingHosts/" + name + ".json")
                 let object = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any]
-                try check(object?["allowed_origins"] as? [String] == [CreatorHost.origin(folder)])
+                try check(object?["allowed_origins"] as? [String] == [origin])
+                try check(object?["path"] as? String == executable.path)
                 try check(object?["name"] as? String == name)
             }
+        }
+        try check(try CreatorExtension.install(support: support, bundled: source) == installed)
+        try check(fm.contentsEqual(atPath: installed.path, andPath: moved.path), "切换旧版应用不应降级已安装扩展")
+        let valid = try Data(contentsOf: installed.appendingPathComponent("manifest.json"))
+        for key in [nil, "d3Jvbmc="] as [String?] {
+            next["key"] = key
+            try JSONSerialization.data(withJSONObject: next).write(to: manifest)
+            try check((try? CreatorExtension.install(support: support, bundled: moved)) == nil)
+            try check(try Data(contentsOf: installed.appendingPathComponent("manifest.json")) == valid)
         }
         try check(CreatorBrowser.select(nil, from: [.edge, .chrome]) == .chrome)
         try check(CreatorBrowser.select("Brave", from: [.edge, .chrome, .brave]) == .brave)
         try check(CreatorBrowser.select("Arc", from: [.edge]) == .edge)
-        print("✓ Chrome、Edge、Brave、Arc、Chromium 选择与隔离原生消息清单")
+        print("✓ Chrome、Edge、Brave、Arc、Chromium 固定扩展 ID、版本迁移与隔离原生消息清单")
     }
 }
