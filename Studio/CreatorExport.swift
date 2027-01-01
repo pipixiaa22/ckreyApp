@@ -131,12 +131,24 @@ struct CreatorExport {
     let format: OutputFormat
     let post: CreatorPost
 
+    struct Original: Sendable {
+        let site: CreatorPlatform
+        let pages: Publication
+        let style: FrameDesign
+    }
+
     struct Ticket: Codable {
         let platform: CreatorPlatform
         let count: Int
         let ext: String
         let expires: Date
         var post: CreatorPost?
+        var separateImages: Bool?
+
+        func image(_ index: Int, in channel: URL) -> URL {
+            let base = separateImages == true ? channel : channel.deletingLastPathComponent()
+            return base.appendingPathComponent("\(index).\(ext)")
+        }
     }
 
     init(platforms: Set<CreatorPlatform>, count: Int, format: OutputFormat, post: CreatorPost = .init(), root: URL = root) {
@@ -155,7 +167,7 @@ struct CreatorExport {
     func prepare(
         current: Renderer, batch: Publication?, style: FrameDesign, quality: CGFloat,
         provider: PageResourceProvider? = nil, pageNumbers: [UUID: Int] = [:], singlePage: PublicationPage? = nil,
-        progress: @escaping @Sendable (Double) async -> Void
+        alternate: Original? = nil, progress: @escaping @Sendable (Double) async -> Void
     ) async throws {
         guard !platforms.isEmpty else { throw StudioError("请至少选择一个平台。") }
         try Task.checkCancellation()
@@ -179,22 +191,42 @@ struct CreatorExport {
         defer { if !succeeded { remove() } }
         if count > 4 { provider?.store.decoded.trimIdleOriginals() }
         let pages = batch?.pages ?? [singlePage ?? PublicationPage(current.doc)]
+        if let alternate {
+            guard platforms.count == 2, platforms.contains(alternate.site),
+                  alternate.pages.pages.map(\.id) == pages.map(\.id) else {
+                throw StudioError("中英文导出平台或页面顺序不匹配。")
+            }
+        }
+        for platform in platforms {
+            try FileManager.default.createDirectory(at: channel(platform), withIntermediateDirectories: false)
+        }
         try await BatchExport.eachPage(pages, style: style, progress: progress) { i, page in
             try Task.checkCancellation()
             let number = pageNumbers[page.id] ?? i + 1
             do {
                 let bank = try await current.sources.originals(for: page, number: number, provider: provider)
-                try autoreleasepool {
-                    let renderer = Renderer(
-                        doc: page.artwork, sources: bank, frames: batch == nil ? current.frames : [:])
-                    let file = folder.appendingPathComponent("\(i + 1).\(format.ext)")
-                    try style.writeImage(renderer, format: format, quality: quality, to: file)
-                    guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
-                        throw StudioError("无法确认导出文件大小")
+                func encode(_ art: Artwork, _ design: FrameDesign, for targets: [CreatorPlatform], to directory: URL) throws {
+                    try Task.checkCancellation()
+                    try autoreleasepool {
+                        let renderer = Renderer(doc: art, sources: bank, frames: batch == nil ? current.frames : [:])
+                        let file = directory.appendingPathComponent("\(i + 1).\(format.ext)")
+                        try design.writeImage(renderer, format: format, quality: quality, to: file)
+                        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+                            throw StudioError("无法确认导出文件大小")
+                        }
+                        if let platform = targets.first(where: { size > $0.maxMB * 1_000_000 }) {
+                            throw StudioError("超过\(platform.title)的 \(platform.maxMB) MB 限制，请减小尺寸或改用 JPEG。")
+                        }
                     }
-                    if let platform = platforms.first(where: { size > $0.maxMB * 1_000_000 }) {
-                        throw StudioError("超过\(platform.title)的 \(platform.maxMB) MB 限制，请减小尺寸或改用 JPEG。")
+                }
+                if let alternate {
+                    for site in platforms {
+                        let original = site == alternate.site
+                        try encode(original ? alternate.pages.pages[i].artwork : page.artwork,
+                                   original ? alternate.style : style, for: [site], to: channel(site))
                     }
+                } else {
+                    try encode(page.artwork, style, for: platforms, to: folder)
                 }
             } catch is CancellationError { throw CancellationError() } catch {
                 throw StudioError("输出第 \(i + 1) 张（原第 \(number) 页）失败。\n\(error.localizedDescription)")
@@ -204,8 +236,7 @@ struct CreatorExport {
         if let issue = post.issue(for: Set(platforms)) { throw StudioError(issue) }
         for platform in platforms {
             let ticket = Ticket(platform: platform, count: count, ext: format.ext, expires: Date().addingTimeInterval(30),
-                                post: post.fields(for: platform))
-            try FileManager.default.createDirectory(at: channel(platform), withIntermediateDirectories: false)
+                                post: post.fields(for: platform), separateImages: alternate == nil ? nil : true)
             try JSONEncoder().encode(ticket).write(to: channel(platform).appendingPathComponent("ready"), options: .atomic)
         }
         try Task.checkCancellation()
@@ -406,7 +437,7 @@ enum CreatorHost {
         }
         try write(["count": ticket.count, "ext": ticket.ext, "hasPost": ticket.post != nil], to: output)
         for index in 1...ticket.count {
-            let url = folder.deletingLastPathComponent().appendingPathComponent("\(index).\(ticket.ext)")
+            let url = ticket.image(index, in: folder)
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize,
                 (1...ticket.platform.maxMB * 1_000_000).contains(size) else { throw StudioError("图片无效。") }

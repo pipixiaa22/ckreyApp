@@ -117,6 +117,12 @@
                         finishTour()
                         return
                     }
+                    if ProcessInfo.processInfo.environment["MANGA_STUDIO_ENGLISH_CHECK"] == "1" {
+                        try await checkEnglish(window, studio, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        finishTour()
+                        return
+                    }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_BOOK_CHECK"] == "1" {
                         try await checkWorkflow(window, studio, capture: capture)
                         try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
@@ -328,6 +334,25 @@
                     try await capture("light")
                     studio.showSettings()
                     try await capture("storage")
+                    @MainActor func storageClick(_ host: NSWindow, x: CGFloat, y: CGFloat) async throws {
+                        guard let view = host.contentView else { throw StudioError("未找到存储界面") }
+                        let point = view.convert(CGPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+                        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
+                                context: nil, eventNumber: 71, clickCount: 1, pressure: 1) else { throw StudioError("存储点击失败") }
+                            NSApp.postEvent(event, atStart: false)
+                        }
+                        try await Task.sleep(for: .milliseconds(370))
+                    }
+                    guard let settings = window.attachedSheet else { throw StudioError("未显示设置") }
+                    try await storageClick(settings, x: 650, y: 91)
+                    guard let report = settings.attachedSheet else { throw StudioError("未显示存储明细") }
+                    try await capture("storage-details")
+                    try await storageClick(report, x: 82, y: 210)
+                    try await capture("storage-expanded")
+                    try await storageClick(report, x: 549, y: 507)
+                    guard settings.attachedSheet == nil else { throw StudioError("未能关闭存储明细") }
                     studio.sheet = nil
                     // AppKit ignores terminate while the window still owns a sheet.
                     for _ in 0..<100 where window.attachedSheet != nil {

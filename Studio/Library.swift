@@ -307,6 +307,29 @@ final class Library: @unchecked Sendable {
         }
     }
 
+    // Keep the read transaction short. Inspect files only after releasing it.
+    func storageIndex() throws -> StorageIndex {
+        try readers.read { db in
+            try db.exec("BEGIN")
+            defer { try? db.exec("ROLLBACK") }
+            let paths = Dictionary(uniqueKeysWithValues: try folders(db).map { ($0.id, $0.path) })
+            let projects = try db.rows("""
+                SELECT p.id,p.name,p.folder,COUNT(v.id),
+                    SUM(length(CAST(v.document AS BLOB)) + length(v.thumbnail))
+                FROM projects p JOIN versions v ON v.project=p.id GROUP BY p.id ORDER BY p.id
+                """) { row in
+                StorageProject(id: row.string(0), name: row.string(1), folder: row.optionalInt(2).flatMap { paths[$0] },
+                               versions: Int(row.int(3)), records: row.int(4))
+            }
+            try Task.checkCancellation()
+            let refs = try db.rows("""
+                SELECT DISTINCT f.name,v.project FROM files f JOIN versions v ON f.version=v.id
+                ORDER BY f.name,v.project
+                """) { ($0.string(0), $0.string(1)) }
+            return StorageIndex(projects: projects, references: refs)
+        }
+    }
+
     private func folders(_ db: Database) throws -> [Folder] {
         let rows = try db.rows("SELECT id,name,parent FROM folders ORDER BY name") {
             Folder(id: $0.int(0), name: $0.string(1), parent: $0.optionalInt(2))

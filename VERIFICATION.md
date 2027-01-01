@@ -1,5 +1,43 @@
 # 漫格验收记录
 
+## 1.5.5 · 构建 12 · 英文导出与项目存储
+
+- 包含下方三轮本地验收的图片翻译、英文气泡适配、抖音和快手分站选语言及存储用量明细。更新 README 导出截图和使用指南。浏览器扩展沿用 0.6.0。
+- 1.5.5 的 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`--apple-translation`、`--english`、`--post` 和 `--workflow` 通过。用 Apple 本机翻译示例，Google 接口用模拟响应，未向创作者平台上传。本轮未在 Intel 设备上运行。
+- `Scripts/package.sh --built` 和 `Scripts/sign-update.swift` 通过。应用含 arm64 和 x86_64，代码签名、镜像和更新清单校验通过。DMG 为 43,444,203 字节，SHA-256 为 `3e2f66fed9f56eac43ce323d4f04e4ae85a43d8004a8c33113c37db90fae2b71`。隔离 `--install-fixture` 验证解包、原位替换、模拟启动失败后回滚和重启通过。
+
+## E01-1 扩展 · 分平台图片语言与项目存储报表（本地）
+
+- ⌘E → 其他平台 → 图片语言，抖音和快手初始均选原文。分别切换两站的语言或一次应用到两站。同语种共用一套成品，选不同语言时分别预检并按平台目录交接，图文标题、描述和定时信息继续沿用原有设置。英文副本与原稿的顺序必须一致。单站成功后重试仅包含未完成的平台。
+- `Scripts/ui-test.sh --apple-translation` 用《望潮岬》示例的原第 1、3 页实测 Apple 翻译，校对后切到其他平台，检查两站默认原文，切成抖音原文、快手英文，切回本地导出英文并逐字节核对。中文工程历史和撤销状态不变。另用 [CreatorChecks](Tests/CreatorChecks.swift) 互换两站的语言，逐张比对 3 页中英文图、题注与通道内的版本，检查发布字段未改。未上传或发布到实际账号。
+- ⌘, → 项目存储 → 查看明细，在隔离库查看占比、展开项目。统计使用只读数据库快照和后台文件扫描，不修改用户项目。总量按应用包、当前库项目、其他数据的逻辑文件大小计算，不等同于 APFS 实际释放的块数。明细按文稿占比排序，含当前与历史版本、缩略图、素材、转码和英文草稿。共享素材按项目数分摊，余数字节按稳定的项目 ID 顺序分配。
+- [StorageChecks](Tests/StorageChecks.swift) 验证空库、文件夹、一个项目的 3 个版本、两个项目分摊 2001 字节文件、独占素材、英文稿、未归属文件、扩展和缓存。总数与数据库及日志和测试文件长度之和相符。删除测试素材后两个引用它的项目均被标记缺失。库外成品和符号链接未被计入。
+- 最终 `Scripts/build.sh Debug`、`Scripts/ui-test.sh`、`--apple-translation`、`--post`、`--workflow`、`Scripts/test.sh -O -j 5` 全部通过。界面测试库 8 个项目，明细展开后显示各项大小和占比。`Scripts/build.sh Release`、`Scripts/package.sh --built`、签名及镜像校验通过，应用与 Release 构建逐文件一致。保留 1.5.4 版本号，未发布。
+
+## D01-1、T06-1、E01-1 扩展 · Apple 本地翻译（本地）
+
+- ⌘E → 本地 → English。校对窗口默认选择 [Apple 本地翻译](Studio/AppleTranslation.swift)，首次翻译可通过系统下载中英文语言包。切换到 Google 后才显示密钥入口。两种方式共用校对稿和气泡适配，切换不触发请求，本地失败不调用云端。
+- `Scripts/build.sh Debug` 后在隔离库运行 `Scripts/ui-test.sh --apple-translation`。此次在 macOS 27.2 上确认简体中文至英语由 supported 变为 installed，语言包通过系统设置下载。复测时从空译稿开始，点击「翻译剩余」，Apple 返回《望潮岬》第 1、3 页共 5 条译文，中英对照后直接应用并导出 2 张 PNG。逐字节核对实际输出和英文副本渲染，中文稿、版本号、未保存标志、撤销重做和历史数均保持不变。
+- 系统曾将「今晚，潮汐表上」和「多了一行字。」按原稿换行翻成两段。现仅在本地机翻输入中合并汉字间或逗号、顿号后的单次换行，复测翻成一个句子，字号保持 39 pt。空行分段与句末换行保留。机翻把「潮汐表」译为 tide gauge，仍需人工校对语境与专名。`Scripts/ui-test.sh --english --reduced` 验证手改长句后扩框及英文成品。
+- [翻译流程测试](Tests/EnglishChecks.swift)覆盖语言包未就绪、拒绝下载、不支持、旧请求取消、部分或乱序回包、重复对白、手改保护及本地路径不调用 Google。未在 macOS 15 或 Intel 实机运行，Google 使用模拟服务，未发送实际作品。
+- `Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --workflow`、`Scripts/build.sh Release` 和 `Scripts/package.sh --built` 均通过。应用签名与 DMG 校验通过，两个架构都链接系统 Translation 框架。发行应用与 Release 构建逐文件一致，dist 仅有漫格.app 和漫格.dmg。本地版本仍为 1.5.4。
+
+## T06-1、E01-1 扩展 · 英文译文与气泡适配（本地）
+
+- ⌘E → 本地 → English → 英文排版，默认开启「自动适配气泡大小」。[适配逻辑](Studio/EnglishBalloonFit.swift)使用成品字形测量，在英文副本上按照各联换行、实排字号和留白选择框体。单边增长最多 60%，面积最多为原来的 2.1 倍。明显过空的单气泡可收至原宽高的 85%。原稿和正常长度的框保持不变。旧译文缓存默认启用适配，新设置可以切回固定尺寸。
+- [排版对照](Tests/EnglishFitChecks.swift)中，同一句英文在 210 × 120 固定框内为 18.78 pt，自动调至约 304.5 × 124.6 后保留 26 pt。覆盖短句收框、贴边旋转、尾尖画布位置、相邻文字框、图层和组锁定、双联和三联。扩框考虑画布和包含原框的分格矩形，无法判断人物等底图内容，仍需人工检查构图。
+- `Scripts/build.sh Debug` 后运行 `Scripts/ui-test.sh --english` 和 `Scripts/ui-test.sh --english --reduced`。在隔离库内给《望潮岬》第 1 页手填长句，检查中英对照中「扩框 · 39.0 pt」，原框 404 × 402 调至约 476.72 × 436.04，第一联无溢出。第 1、3 页英文 PNG 和英文快照渲染逐字节相同，中文稿、编辑版本、历史和撤销状态不变。常规 `Scripts/ui-test.sh` 与 `--workflow` 通过。
+- `Scripts/test.sh -O -j 5` 全部通过。[应用流程测试](Tests/EnglishChecks.swift)验证三联中第二联超长时阻止应用、定位并保留草稿，重译其他条目不会覆盖手改，缩短后可以重新应用。仅验证本地排版及模拟翻译，未向 Google 或发布平台发送作品，未接入海外发布。
+- `Scripts/build.sh Release` 与 `Scripts/package.sh --built` 通过。应用签名和 DMG 校验通过，应用与 Release 构建目录逐文件一致，含 arm64 和 x86_64。仅保留 `dist/漫格.app` 和 `dist/漫格.dmg`，仍为 1.5.4，未发布。
+
+## D01-1、T06-1、E01-1 扩展 · 英文图片导出第一阶段（本地）
+
+- `Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/package.sh --built`、签名及 DMG 校验均通过。保留 1.5.4 版本号，未更改 GitHub 发布附件。
+
+- ⌘E → 本地 → English 打开[校对窗口](Studio/EnglishReview.swift)，按选页列出可见文字。原文、英文及中英对照使用原页面或[独立英文副本](Studio/EnglishExport.swift)。未译条目可逐个保留原文，未全部处理前只能保存草稿。英文导出在单文件或多页文件夹名后加 `-EN`。PDF、CBZ、视频及国内平台保持原文路径。
+- `Scripts/build.sh Debug` 后运行 `Scripts/ui-test.sh --english`。隔离库中选《望潮岬》4 页示例的第 1、3 页，预置 5 条测试译文，在真实输入框中改写一句，切换中英对照并应用，导出 2 张 PNG。校对文件包含手改英文，两个输出文件与英文本地渲染逐字节一致。核对中文稿编码、工程版本、历史数量、撤销与重做状态、未保存标志均不变。`Scripts/ui-test.sh`、`--workflow`、`--post` 通过。
+- [原生测试](Tests/EnglishChecks.swift)验证模拟 Google v2 请求、批量上限、同句去重、三联竖排转横排、手改保留、部分原文变更、题注、隐藏与全透明图层排除、选页、溢出、API 异常与取消。使用模拟响应验证英文 PNG、JPEG、WebP 与原文输出不同，不读取用户密钥，不联网翻译，不向平台上传。真实 Google 账户的翻译质量、额度和网络可达性未验证。图片内已压平的文字不在本期范围。
+
 ## 1.5.4 · 构建 11 · 应用内更新与项目截图
 
 - 项目首页加入三张原生窗口截图，取自《望潮岬》示例工程，展示漫画编辑、视频时间线和多平台图文预填。GitHub 首页已显示三个图像链接。

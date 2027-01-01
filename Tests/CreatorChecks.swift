@@ -111,6 +111,33 @@ extension Checks {
                                                        format: .png, quality: 1))
         }
 
+        // Mixed output keeps the channel manifest and image directory paired.
+        for originalSite in [dy, ks] {
+            var translated = book
+            var text = Balloon.make(style: "oval", canvas: translated.pages[0].artwork.rect)
+            text.setText("English!")
+            translated.pages[0].artwork.layers.append(Element(.bubble(text), at: translated.pages[0].artwork.rect.center))
+            var enStyle = style
+            enStyle.caption = "Caption"
+            let pair = CreatorExport(platforms: [dy, ks], count: 3, format: .png, post: post, root: root)
+            defer { pair.remove() }
+            try await pair.prepare(current: renderer, batch: translated, style: enStyle, quality: 1,
+                                   alternate: .init(site: originalSite, pages: book, style: style)) { _ in }
+            try check(!fm.fileExists(atPath: pair.folder.appendingPathComponent("1.png").path))
+            for site in [dy, ks] {
+                let (channel, ticket) = try CreatorHost.claim(site.rawValue + "/" + pair.folder.lastPathComponent, root: root)
+                try check(ticket.post == post.fields(for: site) && ticket.separateImages == true)
+                let original = site == originalSite
+                for (i, page) in (original ? book : translated).pages.enumerated() {
+                    let bytes = try Data(contentsOf: ticket.image(i+1, in: channel))
+                    let expected = try (original ? style : enStyle).imageData(
+                        Renderer(doc: page.artwork, sources: bank), format: .png, quality: 1)
+                    try check(bytes == expected, "按平台语言交接图片与题注")
+                }
+            }
+        }
+        print("✓ 抖音、快手双向中英混合导出，图片、题注、原页序、独立交接及文案不变")
+
         // A native request cannot be replayed. Crossing the message boundary must
         // preserve the exact bytes, including a short final chunk.
         let simulated = Data(repeating: 0xff, count: CreatorHost.chunkSize + 11)

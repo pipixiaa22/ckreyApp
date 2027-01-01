@@ -27,6 +27,10 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
             return
         }
         Lettering.registerFonts()
+        try storageUsage(root)
+        try englishFitting()
+        try await englishExport(root)
+        if CommandLine.arguments.contains("--english-only") { return }
         if CommandLine.arguments.contains("--publication-only") {
             try await publishing(root)
             return

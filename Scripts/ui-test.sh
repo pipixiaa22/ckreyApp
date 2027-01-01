@@ -5,7 +5,12 @@ mkdir -p .build
 dir=$(mktemp -d "$PWD/.build/tour.XXXXXXXX")
 echo "$dir"
 if [[ "${2:-}" == "--reduced" ]]; then export MANGA_STUDIO_TEST_REDUCED=1; fi
-if [[ "${1:-}" == "--post" ]]; then
+if [[ "${1:-}" == "--english" || "${1:-}" == "--apple-translation" ]]; then
+  if [[ "$1" == "--apple-translation" ]]; then export MANGA_STUDIO_APPLE_TRANSLATION=1; fi
+  cp "Examples/望潮岬 · 视频工作台.sbe" "$dir/english.sbe"
+  export MANGA_STUDIO_ENGLISH_CHECK=1
+  export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--post" ]]; then
   export MANGA_STUDIO_EXPORT_CHECK=1
   export MANGA_STUDIO_POST_CHECK=1
   export MANGA_STUDIO_INPUT_CHECK=1

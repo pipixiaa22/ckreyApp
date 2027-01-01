@@ -166,7 +166,13 @@ struct ExportWarning: Identifiable, Equatable {
     let lobe: Int
     let title: String
     let message: String
-    var id: String { page.uuidString + layer.uuidString }
+    var isOriginal = false
+    var id: String { page.uuidString + layer.uuidString + (isOriginal ? "-original" : "") }
+
+    func labeled(_ language: String, original: Bool) -> Self {
+        Self(page: page, layer: layer, number: number, outputIndex: outputIndex, lobe: lobe,
+             title: language + " · " + title, message: message, isOriginal: original)
+    }
     static func scan(_ selected: Publication, numbers: [UUID: Int], fonts: FontInventory) -> [ExportWarning] {
         var result = [ExportWarning]()
         for (out, page) in selected.pages.enumerated() {

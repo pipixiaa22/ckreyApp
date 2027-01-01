@@ -1,41 +1,5 @@
 import CryptoKit
 import Foundation
-import Security
-
-enum FilmCredential {
-    private static var query: [String: Any] { [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "local.mangastudio.elevenlabs",
-        kSecAttrAccount as String: "personal-key",
-    ] }
-    static func read() throws -> String? {
-        var options = query
-        options[kSecReturnData as String] = true
-        options[kSecMatchLimit as String] = kSecMatchLimitOne
-        var value: CFTypeRef?
-        let code = SecItemCopyMatching(options as CFDictionary, &value)
-        if code == errSecItemNotFound { return nil }
-        guard code == errSecSuccess, let data = value as? Data, let key = String(data: data, encoding: .utf8)
-        else { throw StudioError("钥匙串未允许读取。请重新连接 ElevenLabs。") }
-        return key
-    }
-    static func save(_ key: String) throws {
-        guard !key.isEmpty, !key.contains(where: \.isWhitespace) else { throw StudioError("请输入有效的个人密钥。") }
-        let new: [String: Any] = [
-            kSecValueData as String: Data(key.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        var status = SecItemUpdate(query as CFDictionary, new as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(query.merging(new) { _, b in b } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw StudioError("无法保存到本机钥匙串。") }
-    }
-    static func delete() throws {
-        let code = SecItemDelete(query as CFDictionary)
-        guard code == errSecSuccess || code == errSecItemNotFound else { throw StudioError("无法删除钥匙串中的密钥。") }
-    }
-}
 
 struct SpeechVoice: Codable, Identifiable, Equatable {
     let voice_id: String

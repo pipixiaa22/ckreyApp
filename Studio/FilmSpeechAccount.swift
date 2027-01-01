@@ -43,9 +43,9 @@ struct SpeechCatalogCache: Sendable {
 /// saved connection, but only an explicit connect/refresh can call the network.
 @MainActor final class SpeechAccount: ObservableObject {
     struct Credentials: Sendable {
-        var read: @Sendable () throws -> String? = { try FilmCredential.read() }
-        var save: @Sendable (String) throws -> Void = { try FilmCredential.save($0) }
-        var delete: @Sendable () throws -> Void = { try FilmCredential.delete() }
+        var read: @Sendable () throws -> String? = { try PersonalAPIKey.elevenLabs.read() }
+        var save: @Sendable (String) throws -> Void = { try PersonalAPIKey.elevenLabs.save($0) }
+        var delete: @Sendable () throws -> Void = { try PersonalAPIKey.elevenLabs.delete() }
     }
 
     @Published private(set) var client: ElevenSpeech?

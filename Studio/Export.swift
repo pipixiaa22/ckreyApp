@@ -160,6 +160,27 @@ struct ExportSheet: View {
     @State private var singleName: String
     @State private var seriesName: String
     @State private var toPlatform = false
+    @State private var english: EnglishEdition?
+    @State private var wantsEnglish = false
+    @State private var englishSites = Set<CreatorPlatform>()
+    @State private var pendingSites = Set<CreatorPlatform>()
+    @State private var originalPreview = false
+    private var translatedSites: Set<CreatorPlatform> { englishSites.intersection(platforms) }
+    private var mixed: Bool { toPlatform && useEnglish && translatedSites != platforms }
+    private var previewEnglish: Bool { useEnglish && !(mixed && originalPreview) }
+    @State private var languageReview: EnglishReviewModel?
+    @State private var reviewPage: UUID?
+    private var canTranslate: Bool {
+        publicationFormat == nil && format != .movie && !(multiple && hasMovies)
+    }
+    private var useEnglish: Bool { canTranslate && (toPlatform ? !translatedSites.isEmpty : wantsEnglish) }
+    private var translationScope: EnglishScope {
+        EnglishScope(revision: plan.revision, ids: plan.orderedIDs, caption: design.caption)
+    }
+    private var needsReview: Bool { useEnglish && english?.scope != translationScope }
+    private var outputDesign: FrameDesign { useEnglish ? english?.output(design) ?? design : design }
+    private var outputPages: [PublicationPage] { useEnglish ? english?.book.pages ?? [] : selected }
+    private var languageSuffix: String { useEnglish ? "-EN" : "" }
     @State private var platforms: Set<CreatorPlatform> = [.douyin]
     @State private var post = CreatorPost.newDraft
     @State private var editingOrder = false
@@ -182,6 +203,8 @@ struct ExportSheet: View {
     private var fileExtension: String { publicationFormat?.rawValue ?? format.ext }
     private var actionTitle: String {
         if checking { return "检查中…" }
+        if mixed { return "导出中英两版" }
+        if useEnglish { return joined ? "导出英文长图" : "导出英文版" }
         if let publicationFormat { return "导出 " + publicationFormat.rawValue.uppercased() }
         if joined { return "导出长图" }
         return studio.publication.multi ? "导出 \(plan.count) 页" : "导出"
@@ -200,7 +223,7 @@ struct ExportSheet: View {
     private var multiple: Bool { plan.multiple }
     private var stale: Bool { plan.revision != studio.revision }
     private var invalid: Bool {
-        checking || stale || plan.count == 0 || !rangeError.isEmpty || !previewError.isEmpty || platformIssue != nil
+        checking || stale || needsReview || plan.count == 0 || !rangeError.isEmpty || !previewError.isEmpty || platformIssue != nil
             || !choices.contains(format)
     }
 
@@ -328,7 +351,91 @@ struct ExportSheet: View {
         let strip: StripOptions?
         let pages: [UUID]
         let format: OutputFormat
+        let english: Bool
+        let needsReview: Bool
     }
+
+    private func translationReview(page: UUID? = nil, targets: Set<CreatorPlatform>? = nil) {
+        guard canTranslate, !stale, let project = studio.project,
+              let pages = try? plan.resolve(in: studio.publication, revision: studio.revision) else {
+            error = "请先确认导出页码与范围。"
+            return
+        }
+        error = ""
+        pendingSites = targets ?? (translatedSites.isEmpty ? platforms : translatedSites)
+        let source = EnglishSource(book: studio.publication, selected: pages, revision: studio.revision,
+                                   caption: design.caption)
+        var base = URL.applicationSupportDirectory
+        #if DEBUG
+            if DebugTour.active { base = studio.library.root }
+        #endif
+        let store = EnglishStore(project: project.id, library: studio.library.root, base: base)
+        var frames = [UUID: RecordedFrame]()
+        for selected in pages.pages { frames[selected.id] = studio.recordedFrame(for: selected.id) }
+        languageReview = EnglishReviewModel(source: source, store: store, provider: studio.provider,
+            active: studio.sources, design: design, playheads: frames, page: page ?? plan.previewID)
+    }
+
+    private var platformLanguages: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("图片语言").font(.headline)
+                if mixed {
+                    Button {
+                        originalPreview.toggle()
+                        preview = nil
+                    } label: {
+                        Label(originalPreview ? "原文预览" : "英文预览", systemImage: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.link).font(.caption).help("切换左侧预览，不改变平台语言")
+                }
+                Spacer()
+                Button(useEnglish ? "校对译文…" : (platforms.count > 1 ? "两站翻译…" : "翻译…")) { translationReview() }
+                    .controlSize(.small).help("翻译选中平台的图片文字，标题和作品描述保持不变")
+            }
+            ForEach(selectedSites, id: \.self) { site in
+                StudioTabs(title: site.title, options: [false, true], selection: Binding(
+                    get: { englishSites.contains(site) },
+                    set: { enabled in
+                        if enabled && english?.scope != translationScope {
+                            translationReview(targets: [site])
+                            return
+                        }
+                        if enabled { englishSites.insert(site) } else { englishSites.remove(site) }
+                        originalPreview = !enabled
+                        error = ""
+                    }
+                ), showsTitle: true) { $0 ? "English" : "原文" }
+            }
+        }
+        .disabled(stale || !rangeError.isEmpty || plan.count == 0)
+    }
+
+    private var languageControls: some View {
+        HStack(spacing: 8) {
+            StudioTabs(title: "语言", options: [false, true], selection: Binding(
+                get: { useEnglish },
+                set: { value in
+                    if value && english?.scope != translationScope { translationReview(); return }
+                    wantsEnglish = value
+                    preview = nil
+                    previewError = ""
+                    error = ""
+                }
+            ), showsTitle: true) { $0 ? "English" : "原文" }
+            Button(useEnglish ? "校对译文…" : "翻译…") { translationReview() }
+                .controlSize(.small).help("使用 Apple 本地翻译、Google 翻译或手填英文，中文原稿不变")
+        }
+        .disabled(stale || !rangeError.isEmpty || plan.count == 0)
+    }
+
+    private func outputSnapshot(in book: Publication, revision: UInt64) throws -> Publication {
+        let original = try plan.resolve(in: book, revision: revision)
+        guard useEnglish else { return original }
+        guard let english, english.scope == translationScope else { throw StudioError("请重新核对选页和英文译文。") }
+        return english.book
+    }
+
     var body: some View {
         VStack(spacing: 15) {
             HStack {
@@ -374,6 +481,8 @@ struct ExportSheet: View {
                         Button("工程已更改 · 刷新选页") { refreshPlan() }
                     } else if !rangeError.isEmpty || previewPage == nil {
                         ContentUnavailableView("请选择有效页码", systemImage: "doc.on.doc")
+                    } else if needsReview {
+                        Button("选页或题注已变化 · 重新校对英文") { translationReview() }
                     } else if !previewError.isEmpty {
                         Button("重试预览") { previewNonce += 1 }
                     } else if let preview, preview.id == plan.previewID {
@@ -394,6 +503,10 @@ struct ExportSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 11) {
                             if toPlatform {
+                                if canTranslate && !platforms.isEmpty {
+                                    platformLanguages
+                                    Divider()
+                                }
                                 CreatorPostFields(post: $post, sites: platforms)
                                 Divider()
                             }
@@ -417,6 +530,7 @@ struct ExportSheet: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
+                            if !toPlatform && canTranslate { languageControls }
                             if publicationFormat != .pdf {
                                 StudioTabs(
                                     title: multiple && hasMovies && hasPhotos ? "图片" : "格式", options: choices,
@@ -495,6 +609,9 @@ struct ExportSheet: View {
                     } else if toPlatform {
                         Label("将导入\(selectedSites.map(\.title).joined(separator: "、"))，请在网页核对并点击发布。", systemImage: "arrow.up.forward.app")
                             .foregroundStyle(.secondary)
+                    } else if useEnglish {
+                        Label(needsReview ? "请更新英文副本后再导出" : "英文副本 · 中文原稿不变",
+                              systemImage: "globe").foregroundStyle(.secondary)
                     } else if movie && format != .movie && !multiple {
                         Text("将导出当前视频帧").foregroundStyle(.secondary)
                     }
@@ -521,7 +638,22 @@ struct ExportSheet: View {
                 rangeError = ""
             }
         }
-        .sheet(isPresented: $reviewing) {
+        .sheet(item: $languageReview) { model in
+            EnglishReview(model: model) { result in
+                english = result
+                if toPlatform {
+                    if result != nil { englishSites.formUnion(pendingSites); originalPreview = false }
+                } else { wantsEnglish = result != nil }
+                preview = nil
+                previewNonce += 1
+                previewError = ""
+                error = ""
+                if let i = plan.orderedIDs.firstIndex(of: model.page.id) { plan.preview(i) }
+            }
+        }
+        .sheet(isPresented: $reviewing, onDismiss: {
+            if let page = reviewPage { reviewPage = nil; translationReview(page: page) }
+        }) {
             ExportWarningsSheet(issues: warnings, locate: locate, proceed: save)
         }
         .onChange(of: toPlatform) { _, enabled in
@@ -543,16 +675,21 @@ struct ExportSheet: View {
             }
         }
         .task(id: PreviewKey(page: plan.previewID, style: design, catalog: fonts.version, nonce: previewNonce,
-                             strip: joined ? strip : nil, pages: joined ? plan.orderedIDs : [], format: format)) {
+                             strip: joined ? strip : nil, pages: (joined || useEnglish) ? plan.orderedIDs : [],
+                             format: format, english: previewEnglish, needsReview: needsReview)) {
             await updatePreview()
         }
     }
 
     private func updatePreview() async {
-        guard let page = previewPage else { preview = nil; return }
-        let style = design
+        guard !needsReview, let page = (previewEnglish ? outputPages : selected).first(where: { $0.id == plan.previewID }) else {
+            preview = nil
+            previewError = ""
+            return
+        }
+        let style = previewEnglish ? outputDesign : design
         if joined {
-            let request = strip, pages = selected, provider = studio.provider, active = studio.sources
+            let request = strip, pages = outputPages, provider = studio.provider, active = studio.sources
             let numbers = studio.publication.pageNumbers, chosen = format
             do {
                 try await Task.sleep(for: .milliseconds(120))
@@ -676,6 +813,7 @@ struct ExportSheet: View {
                 Text(label).frame(width: 44, alignment: .leading)
                 TextField(label, text: multiple ? $seriesName : $singleName)
                     .textFieldStyle(.roundedBorder).accessibilityLabel(label)
+                if useEnglish { Text(languageSuffix).foregroundStyle(.secondary).monospaced() }
                 if !separateFiles { Text("." + fileExtension).foregroundStyle(.secondary).monospaced() }
             }
             HStack(spacing: 8) {
@@ -685,7 +823,8 @@ struct ExportSheet: View {
                     .accessibilityLabel("保存到")
                 Button("选择…", action: chooseDirectory).help("选择导出文件夹")
             }
-            if separateFiles, let first = selected.first, let stem = try? ExportDestination.stem(seriesName) {
+            if separateFiles, let first = selected.first, let name = try? ExportDestination.stem(seriesName) {
+                let stem = name + languageSuffix
                 let file = BatchExport.filename(
                     first, number: 1, count: plan.count,
                     prefix: usePageNames ? nil : stem, format: format)
@@ -717,12 +856,17 @@ struct ExportSheet: View {
         preflight?.cancel()
         preflight = Task {
             do {
-                let selected = try request.resolve(in: snapshot, revision: revision)
+                let selected = try outputSnapshot(in: snapshot, revision: revision)
+                let original = mixed ? try request.resolve(in: snapshot, revision: revision) : nil
                 let current = inventory.ready ? inventory : await Task.detached { FontInventory.read() }.value
                 guard !Task.isCancelled else { return }
                 if !fonts.inventory.ready { fonts.install(current) }
                 let found = await Task.detached(priority: .userInitiated) {
-                    ExportWarning.scan(selected, numbers: snapshot.pageNumbers, fonts: current)
+                    let primary = ExportWarning.scan(selected, numbers: snapshot.pageNumbers, fonts: current)
+                    guard let original else { return primary }
+                    let other = ExportWarning.scan(original, numbers: snapshot.pageNumbers, fonts: current)
+                    return primary.map { $0.labeled("英文", original: false) }
+                        + other.map { $0.labeled("原文", original: true) }
                 }.value
                 checking = false
                 guard !Task.isCancelled, case .export = studio.sheet, request == plan, revision == studio.revision
@@ -737,6 +881,7 @@ struct ExportSheet: View {
     }
 
     private func locate(_ issue: ExportWarning) {
+        if useEnglish && !issue.isOriginal { reviewPage = issue.page; return }
         guard let index = studio.publication.pages.firstIndex(where: { $0.id == issue.page }) else { return }
         studio.sheet = nil
         studio.goToPage(index)
@@ -753,7 +898,7 @@ struct ExportSheet: View {
     private func save() {
         guard case .export = studio.sheet, progress == nil, !invalid else { return }
         let pages: Publication
-        do { pages = try plan.resolve(in: studio.publication, revision: studio.revision) } catch {
+        do { pages = try outputSnapshot(in: studio.publication, revision: studio.revision) } catch {
             self.error = error.localizedDescription; return
         }
         let combined = joined ? strip : nil
@@ -767,11 +912,26 @@ struct ExportSheet: View {
         let first = pages.pages[0]
         let number = numbers[first.id] ?? 1
         let playhead = studio.recordedFrame(for: first.id)
-        let style = design
+        let style = outputDesign
         let chosen = format
         let q = quality / 100
         if toPlatform {
             guard platformIssue == nil else { return }
+            #if DEBUG
+            if DebugTour.active {
+                error = "界面测试不向平台上传图片。"
+                return
+            }
+            #endif
+            let alternate: CreatorExport.Original?
+            if mixed {
+                guard let site = platforms.subtracting(translatedSites).first,
+                      let source = try? plan.resolve(in: studio.publication, revision: studio.revision) else {
+                    error = "请重新确认平台和选页。"
+                    return
+                }
+                alternate = .init(site: site, pages: source, style: design)
+            } else { alternate = nil }
             let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen, post: post)
             runExport {
                 defer { job.remove() }
@@ -782,7 +942,7 @@ struct ExportSheet: View {
                         : try await provider.renderer(first, number: number, playhead: playhead, preview: false, active: active)
                     try await job.prepare(
                         current: render, batch: batch ? pages : nil, style: style, quality: q,
-                        provider: batch ? provider : nil, pageNumbers: numbers, singlePage: first
+                        provider: batch ? provider : nil, pageNumbers: numbers, singlePage: first, alternate: alternate
                     ) { value in
                         await MainActor.run { progress = value }
                     }
@@ -803,7 +963,9 @@ struct ExportSheet: View {
         }
         let destination: ExportDestination
         do {
-            destination = try ExportDestination(name: pages.multi ? seriesName : singleName, directory: directory)
+            var name = pages.multi ? seriesName : singleName
+            if useEnglish { name = try ExportDestination.stem(name) + languageSuffix }
+            destination = try ExportDestination(name: name, directory: directory)
         } catch {
             self.error = error.localizedDescription
             return
