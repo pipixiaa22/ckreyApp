@@ -320,3 +320,27 @@ struct FilmAssignSheet: View {
             }
     }
 }
+
+/// Installed system voices are independent of the online voice catalog.
+struct SystemVoicePicker: View {
+    let voices: [SystemVoice]
+    @Binding var selection: String
+    private var language: String { voices.first { $0.id == selection }?.language ?? "" }
+    var body: some View {
+        let codes = Set(voices.map(\.language)).sorted()
+        HStack {
+            Picker("语言", selection: Binding(get: { language }, set: { code in
+                if let voice = voices.first(where: { $0.language == code }) { selection = voice.id }
+            })) {
+                ForEach(codes, id: \.self) { code in
+                    Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(code)
+                }
+            }
+            Picker("本机音色", selection: $selection) {
+                ForEach(voices.filter { $0.language == language }) { voice in
+                    Text(voice.name + (voice.id.contains("super-compact") ? "（精简）" : "")).tag(voice.id)
+                }
+            }
+        }
+    }
+}

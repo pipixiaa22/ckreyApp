@@ -1057,3 +1057,123 @@ Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = com
 新增 Studio/FilmMotion.swift、Studio/FilmMotionControls.swift、Tests/FilmMotionChecks.swift，修改 Studio/ 下的 DebugFilm、FilmAudio、FilmDraft、FilmExport、FilmHoldEncoder、FilmInspector、FilmMetal、FilmRenderer、FilmSheets、FilmTimeline、FilmTiming、FilmView、FilmVoiceActions、FilmWorkspace、Lettering、Renderer、TextLayout 及 Tests/Checks.swift、Tests/FilmBench.swift、README.md。工程通过同步目录收录新源文件，Debug arm64 和 Release arm64、x86_64 的 SwiftFileList 均已核对。命令行源文件通配符同步生效。
 
 未在 Intel、macOS 15 真机、无 Metal 设备及真实平台上传环境验证。60 秒和 10 分钟吞吐量对应分格运镜样稿，未用它们推断每帧均变化的连续推拉也有同等吞吐量。独立工程抽帧覆盖了连续推拉与混合转场。极端放大受原图和合成面像素数限制。
+
+## F02 · 按句录音、本机对齐与系统试配
+
+2027 年 1 月 1 日。基线为 F01 的 `e5d7aec`，Apple M5、16 GB、macOS 27.2、Xcode 27.3、Swift 6.4.4。先核对现有录音素材、候选列表、三种文本的映射、手动打点和项目撤销。录音与试配共用现有候选和音频时钟。对齐接口只负责从选区音频和朗读稿返回时间，在线账号、模型和扣费确认留在原有路径。
+
+### 实现与边界
+
+- 对白行和校准窗口可进入录音，⇧⌘R 默认打开面板，在麦克风页再次按键开始或停止。首次主动开始时才申请输入权限。音频输入沿用系统设备采样率，由 Core Audio 异步转换成 48 kHz、16 位单声道或双声道 WAV。电平约每 40 毫秒刷新。每 10 毫秒计算一次均方根，连续两个窗口超过阈值才视为声音，前后各留 60 和 120 毫秒余量。未找到明显声音时建议全长。对白修剪与校准波形按每列最大峰值、−60 到 0 dB 显示，修复轻声与静音看起来一样的问题。停止后显示文件的实际时长。没有改变录音增益或时间线的线性波形。
+- 试录和试听放入权限 0700 的独立临时目录。切换两种方式时保留各自的试听区间，采用时只复制选区。已有配音作为 A 版，试录作为 B 版。关闭面板清理原始试录。保存前核对工作台、项目修订号和对白。系统试配只列出设备上的 Apple 非个人音色，可按勾选范围或全片填入待配音句，跳过已配和静默。新配音或整批采用只写一条撤销记录。
+- 识别前核对权限、语言和[设备端支持](https://developer.apple.com/documentation/speech/sfspeechrecognizer/supportsondevicerecognition)，并要求[识别请求仅在本机执行](https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/requiresondevicerecognition)。只有另选在线服务并确认，才会向 ElevenLabs 发送所选录音和朗读稿。长录音按 45 秒分窗，词标换算为 48 kHz 时间后依次映射到朗读稿和画面文字。数字、部分拟声词、置信度低于 0.65 或未匹配的字显示「需核对」，手动标记优先。0.65 是提醒作者复听的经验阈值。拒绝授权后显示中文说明和对应的系统设置入口。音频输入权利写入 [Studio.entitlements](Studio.entitlements)，见 [Apple 音频输入说明](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input)。
+- 系统试配来源、设备端标记、置信度和复听提示均为可选值，未启用时不写入。项目格式保持 v4。新增 Studio/ 下的 FilmMicrophone、FilmDeviceAlignment、FilmLocalVoice、FilmVoiceSession、FilmRecordingSheet 五个 Swift 文件和 Tests/LocalVoiceChecks.swift。修改 Studio/ 下的 App、DebugFilm、DebugShapeTools、DebugTour、FilmAudio、FilmDraft、FilmInspector、FilmRecording、FilmSpeech、FilmSyncView、FilmTimeline、FilmTiming、FilmView、FilmVoicesView、FilmWorkspace、Shortcuts，以及 Tests/Checks.swift、Tests/FilmSpeechChecks.swift、Scripts/ui-test.sh、Info.plist、Studio.xcconfig、README.md 和本记录。
+
+### 同机对照
+
+两版都用 `Scripts/film-benchmark.sh` 的 `-O -whole-module-optimization` 和相同输入。改前仅移植 Tests/FilmSpeechChecks.swift 中 `voiceBenchmark` 从开头到输出 `voice,` 的共用测量段及 Tests/Checks.swift 的入口。音频初测两版分批各跑五次，调度波动明显，100 次映射中位数为 6.798 → 8.386 毫秒。改后另五次限制网络时为 6.736 毫秒。改进波形和识别后在独立副本重新编译、复测。正式对照统一限制两版测试进程的 IP 出入，按 AB、BA 交替顺序各跑 10 次，每次独立进程及空目录。下表为中位数 / 最近秩 P95，少于 20 轮时后者等于最慢一轮。
+
+| 音频测量（ms） | F01 | 最终 F02 |
+| --- | ---: | ---: |
+| 100 字旧时间标记映射 100 次 | 6.8377 / 7.0378 | 6.8924 / 7.3485 |
+| 10 秒输入写出 9.8 秒 WAV 选区 | 1.0627 / 1.2611 | 1.0600 / 1.4292 |
+| 同一选区入库并读 1,200 格波形 | 3.6414 / 4.0318 | 3.7146 / 4.2054 |
+| 模拟词标回填 100 字朗读稿，不含识别 | 无此功能 | 0.2348 / 0.2472 |
+| 9.8 秒试录入临时库、算波形和修剪建议 | 无此功能 | 4.0628 / 5.0238 |
+| 首次读取系统音色 | 无此功能 | 60.6221 / 62.4242 |
+| Tingting 生成「灯塔亮了，我们回家。」并准备试听 | 无此功能 | 396.8061 / 538.8207 |
+| 采用 99,840 采样的试配选区 | 无此功能 | 1.3630 / 1.6729 |
+
+旧时间映射每轮校验和均为 39,200,000。系统音色仅在切换到试配页时异步读取。下表影片使用同一批 12 页 4K 素材、48 句、60 秒。新旧版本交替测 3 轮，再从暂存区独立导出并编译最终副本，预览测 3 轮，成片每种编码测 5 轮。交替组与最终组之间只补充了退出清理和测试定位。
+
+| 影片测量 | F01 对照 | F02 交替组 | F02 最终副本 |
+| --- | ---: | ---: | ---: |
+| 每轮 100 次随机定位的中位数（ms） | 0.9370 / 0.9822 | 0.9183 / 0.9245 | 0.8498 / 0.9505 |
+| 同组随机定位的 P95（ms） | 6.6583 / 6.9088 | 6.1826 / 6.2897 | 6.1755 / 6.4771 |
+| 同组最慢单次定位（ms） | 106.1824 / 121.4057 | 104.4178 / 104.7431 | 105.5115 / 116.6494 |
+| 1080p30 H.264 导出（s） | 3.401 / 3.435 | 3.373 / 5.553 | 3.229 / 3.338 |
+| 4K30 H.264 导出（s） | 10.725 / 11.522 | 10.629 / 10.691 | 10.590 / 10.742 |
+| 1080p 峰值增量（MiB） | 126.907 / 131.907 | 126.547 / 130.485 | 129.594 / 131.360 |
+| 4K 峰值增量（MiB） | 283.032 / 286.001 | 291.173 / 294.329 | 265.969 / 290.126 |
+| 4K30 HEVC 导出（s） | 6.999 / 7.058 | 7.025 / 7.029 | 7.026 / 7.031 |
+| 4K HEVC 峰值增量（MiB） | 287.594 / 293.985 | 290.970 / 291.751 | 288.079 / 295.376 |
+| 5,400 帧实时播放超时数 | 1 | 2 | 0 |
+
+所有导出均为 Metal 合成、硬件编码，每片 1,800 帧。交替组的 1080p 单轮最高 5.553 秒，图形合成耗时 3.378 秒。实时播放的对照组第 269 帧晚 1.839 毫秒，改后交替组第 1,648、1,649 帧晚 11.201 和 1.920 毫秒。最终副本 5,400 帧无超时，未复现以上位置的延迟。帧是否超过实时预算与像素是否相同分别检查。
+
+另用 `FILM_QUALITY=<4K 成片路径> FILM_EDGE=3840 Scripts/film-benchmark.sh --built` 对照编码前的 NV12 亮度和色度平面。H.264、HEVC 各 1,800 帧时间戳均连续，PSNR 分别为 59.129 dB 和 61.253 dB。ffprobe 验证二者都是 2160 × 3840，音视频均为 60 秒，音轨为 48 kHz 双声道 AAC。
+
+复测先执行 `FILM_PREPARE=1 Scripts/film-benchmark.sh`。每轮音频测量用 `.build/film-checks "$(mktemp -d "$PWD/.build/voice.XXXXXXXX")" --voice-benchmark`。影片分别用 `FILM_PREVIEW=1`、`FILM_METAL=1`、`FILM_EDGE=3840 FILM_METAL=1` 加 `Scripts/film-benchmark.sh --built`，4K HEVC 另加 `FILM_HEVC=1`。使用下列配置限制测试进程的 IP 通信，未调整整机网络。先完成编译，随后才限制进程。把编译器也放入该环境时 Swift 宏插件的嵌套沙盒初始化失败，未使用该轮结果。
+
+```sh
+profile='(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(deny network-inbound (local ip "*:*"))'
+sandbox-exec -p "$profile" .build/checks "$(mktemp -d "$PWD/.build/device-voice.XXXXXXXX")" --device-voice
+MANGA_LOCAL_VOICE=1 sandbox-exec -p "$profile" Scripts/ui-test.sh --film
+MANGA_LOCAL_VOICE=1 sandbox-exec -p "$profile" Scripts/ui-test.sh --film --reduced
+```
+
+### 声音与校准回归
+
+- 独立命令 `--device-voice` 通过 AVAudioEngine 手动渲染合成信号，测试录音路径同一套音频回调、异步写盘、采样率转换和波形分析。最初使用主混音器的输出，系统自动将单声道混到双声道，测试被格式变化保护拒绝。改为截取混音前的信号源总线，并继续严格核对实际声道数。48 kHz 单声道和 44.1 kHz 双声道均写出 48 kHz、48,000 采样帧，峰值 0.25。声段从 0.30 到 0.70 秒，建议选区均为 `11520..<39360`，长 27,840 帧或 0.58 秒。
+- 设备端请求对象验证仅本机、最终结果、听写模式。45.5 秒素材按 45 秒和 0.5 秒分窗，模拟词标换回原时钟、截断越界时间并清理分窗。28,800 帧选区的低置信度、数字、拟声词、手动点、跨文本映射和 5,200 帧处分句均通过。另测 emoji、过期对白、权限拒绝、录音和对齐中途取消、快捷键冲突和主动解绑。
+- 真实本机 Tingting 输出 48 kHz 单声道 103,904 帧，修剪后 99,840 帧。测试从试配切回麦克风再返回，试听候选和修剪范围保持一致。批量填入 2 句，已有配音和静默句不变。撤销、重做、导出独立 .sbe、空素材库重开和本地 MP4 均通过。
+- 常规与减少动态效果各跑一轮离线窗口测试。进程禁止 IP 网络，录音输入与识别结果由测试注入，系统音色合成、WAV 入库、应用校准、保存与成片均走实际实现。模拟拒绝麦克风和语音识别，核对中文引导、系统设置目标和拒绝后草稿不变。采用后旧候选仍在，可一次撤销并重做。录音面板和嵌套校准面板能打开与关闭，A/B 能切换，模拟隐私拒绝和听写关闭后重新对齐，手动点能保存。首轮自动化窗口没有获得按键焦点。主窗口对合成按键做快捷键匹配并调用命令，录音面板由 AppKit 的 `performKeyEquivalent(with:)` 直接处理三次 ⇧⌘R，手动打点点按 M 按钮。保留正式窗口的前台和文本输入限制。
+- 对这两份模拟输入的 `offline.mp4` 用 ffprobe 核验。均为 360 × 640、H.264、267 帧，48 kHz 双声道 AAC，音视频各 8.900 秒，SRT 均为 4 句。FFmpeg 解码两版画面，逐帧摘要全部相同，两份字幕也逐字节相同。音轨转单声道，每 10 毫秒检测均方根大于 0.004 的区间，两版均只在第 760–1,160 毫秒出现 40 个连续窗口。与首句 700–1,280 毫秒减去 60 和 120 毫秒前后余量相符。
+
+### 构建与全量回归
+
+- `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`SBE_LEGACY_ROOT=<旧版工程根目录> Scripts/test.sh -O` 通过，原生编译无警告。包括原有 FilmSpeechChecks 和配音工作台测试。Qt 重新打开 31 个兼容归档、按预期拒绝 2 个 v3，160 帧顺序全部相符。Qt 报告 Sans Serif 字体别名查找耗时。工程由 `PBXFileSystemSynchronizedRootGroup` 收录 Studio，命令行使用 `Studio/*.swift` 和 `Tests/*.swift`。已核对 Debug arm64 及 Release arm64、x86_64 的 SwiftFileList 均含五个新增文件。签名用 `codesign --verify --strict --deep` 及 `codesign -d --entitlements - --xml` 复核，两个配置都有音频输入权限和两条中文用途说明。Studio.xcconfig 只提交签名权限设置，保留工作区中独立的图标配置。未调整工程目录或新加依赖。
+- `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`、`--recovery`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和加 `--reduced` 均通过。另跑 `MANGA_MOTION=1` 和 `MANGA_LOCAL_VOICE=1` 的 `--film` 两种模式，合计 17 组均通过。三次 `MANGA_OBSERVE=1 Scripts/ui-test.sh --film` 每轮 10 秒，播放头与播放栏更新各 300 次，时间线、轨道、波形、卡片、侧栏与项目库视图重建次数均为 0。项目库数据快照构造次数分别为 1、0、0，连续缩放时三个进程均为 0。
+- `.build/checks <空目录> --film-frame-cache` 连续 20 轮，每轮 46 对画面，其中第 93 帧 4 对。920 对、含第 93 帧 80 对均无差异像素。另以 `.build/film-checks <空目录> --v4-frames` 验证旧工作台样稿。工程 JSON 与 F01 基准逐字节相同，411 帧每帧的预览、Quartz、Metal、混音与解码五项共 2,055 项全部相同。frames.txt 的 SHA-256 仍为 `34a96b8a2b66e73de507e7a4a4cafba5c243c2cf47d67f15bb4c8b89fdd3e695`。
+- 每版执行 `python3 Tests/startup.py` 三轮共 15 次，锁屏时中位数 / P95 为 264.74 / 570.08 → 265.12 / 573.70 毫秒。解锁等待授权时首轮改后 303.01 / 669.40 毫秒，比早前锁屏测量高。为避免把桌面状态差异归给代码，重建 F01 的 Release，在两种状态分别做 6 组每组 5 次、AB 与 BA 交替的同机对照。解锁时（波形显示微调前）309.87 / 322.40 → 307.86 / 320.26 毫秒，均略超 300 毫秒目标。锁屏时（波形调整后、听写补测前）267.315 / 285.66 → 267.315 / 269.94 毫秒。所有启动样本均小于 2 秒。
+- 最新代码用同一桌面状态交替执行 `python3 Tests/startup.py`，各 30 次中位数 / P95 为 301.885 / 325.880 → 303.220 / 320.820 毫秒。这个交替组两版中位数都略高于 300 毫秒，仍符合 2 秒底线。最终完整回归另测 15 次，为 271.090 / 629.260 毫秒。
+- 首次在常驻滚动条布局复跑时，形状排序「取消」点击落在按钮外。实测右栏内容宽度从 305 变成 288 点。仅修改 DebugShapeTools 的测试定位，使用实际 NSClipView 边界与 BubbleGridLayout 计算坐标，保留取消排序、恢复顺序、撤销和重启断言。仅在隔离进程中分别以 `-AppleShowScrollBars Always` 和 `-AppleShowScrollBars WhenScrolling` 运行 `--shapes`，每种都测常规和 `--reduced`，四组均通过。随后重新跑通完整构建和窗口回归。
+
+### 集成复测
+
+以下浏览器、多页工程、画布和项目库专项集成测试在实机听写补测前完成。听写与退出清理调整后再跑上文完整回归。
+
+- 从 Git 暂存区导出全部 222 个文件至独立目录。逐文件核对内容后，在不带工作区图标改动的目录通过 Debug、Release、严格签名校验和离线配音窗口流程，解码 267 帧，音频区间与上文一致。
+- `node Tests/film_chrome.mjs` 在 Chrome for Testing 159 测原生、无原生 Base64、JSON 消息三种环境。再用 `FILM_BROWSER_MODE=legacy FILM_BROWSER_DIR=<Chrome 138 测试工具目录> node Tests/film_chrome.mjs` 测实际 138 版本。四组共通过图片分块检查 4 次，视频场景 52 个，其中成功交接 24 个，另外 28 个验证账户切换、已有草稿、重载等异常路径。每组两个 1,000 MB 本地文件交接耗时依次为 8.91 / 8.87、10.31 / 10.32、12.01 / 11.60、22.09 / 22.41 秒。此处斜线分隔同组的两次测量。浏览器使用临时配置和本地测试页。
+- `MANGA_BENCH_SCENARIOS=mixed31 MANGA_BENCH_RUNS=3 Scripts/book-benchmark.sh "$PWD" f02` 重测 31 页混合工程。三轮保存中位数 / P95 为 3.383 / 3.492 毫秒，批量 PNG 导出 1.933 / 1.941 秒，至导出完成峰值 794.844 / 794.922 MiB。
+- 复用本轮项目基准带调试测量入口的 Release 构建，将 `MANGA_BUBBLE_APP` 设为 `$PWD/.build/book-benchmark/build-f02/Build/Products/Release/漫格.app`，执行 `Scripts/bubble-benchmark.sh --built` 及分别追加 `--viewport`、`--layers`、`--color`，各 3 轮。三种专项另各跑一轮 `--reduced`。下列数据为每轮 60 步中位数和 P95 分别取三轮中位数，单位毫秒。16 气泡移动 0.329 / 0.881，双指缩放 0.0961 / 0.2060，平移 0.0946 / 0.1917。编组 0.0259 / 0.0332，夹层 0.0238 / 0.0324，曲线 1.5437 / 2.1438，尾尖 1.5731 / 2.6075。曝光 0.0579 / 6.0575，色温 0.0434 / 7.1238，色阶 0.0411 / 7.3789。受测滑杆主线程同步读回 0 次，松手后可见区域与成品的 RGB 平均绝对误差最大 0.000053 个码值。120 次交替缩放平移、指针锚点、惯性结束、取消及重绘一致性断言通过。
+- `Scripts/library-benchmark.sh` 及随后两次 `--built` 均通过。200 个项目和 1,000 个版本，读取 1,000 张缩略图额外开库 0 次。三轮滚动最慢阻塞的中位数 / P95 为 10.679 / 10.871 毫秒，删除最慢阻塞 14.118 / 15.432 毫秒。删除入口同步 0.274 / 0.319 毫秒，到列表更新共 23.638 / 23.975 毫秒。
+
+### 实机录音、设备端识别和未验证范围
+
+1. 在独立 Debug 副本、空项目库和限制 IP 收发的应用进程内测试。使用者在系统授权后手动点击倒计时按钮，只进行一次 3 秒限时采集。实机得到 48 kHz 单声道、134,400 采样帧，实际时长 2.800 秒，峰值 0.01452。没有检出稳定声段，保留全段。通过手动锚点预览 360 × 640，导出 117 帧 MP4，确认一条音轨及 SRT。随即删除临时目录内的原录音、预览副本、入库测试素材、成片和字幕。复核时该目录已不存在，隔离库的素材目录为空。保留的报告只有状态与数值。此后未再次打开麦克风。
+2. 实录当时系统听写关闭。授权检查成功且设备报告支持中文，实际识别仍失败。用纯合成音复现，在系统日志中确认 `kLSRErrorDomain` 201。参照 [Apple 语音识别错误码](https://developer.apple.com/documentation/speech/sfspeechrecognitiontask/error)，区分听写关闭、语言资源未安装、权限不足、服务中断、未检出语音、取消及包装错误。界面把听写问题引导到「系统设置 → 键盘 → 听写」，权限问题引导到相应的隐私面板。NSWorkspace 确认麦克风、语音识别和键盘三条链接均由「系统设置」接收，未自动修改权限。两种情况下都能保留草稿并继续手动打点。
+3. 使用者开启听写后，受限进程识别 Tingting 合成的「灯塔亮了，我们回家。」首次耗时 282.4 毫秒。诊断试验用三句合成音，各测试 8 组留白、短语提示及请求参数。两条开头立即发声的样本未留白时只返回停顿后的字。用临时 WAV 在选区前后各补 500 毫秒静音，删除完全落在留白中的词，并把截断处的词标还原至原选区。单窗且朗读稿不超过 256 个 UTF-16 单元时，若首轮文本不匹配，至多用一次[短语提示](https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/contextualstrings)复测。仅当规范化字序的插入删除数更少时采纳，精确匹配保留首次词标。时间线、工程内音频及发送给在线服务的 WAV 不加留白。
+4. 用 `MANGA_LOCAL_VOICE=speech Scripts/ui-test.sh --film`，另加 `--reduced` 复测。直接从终端拉起可执行文件申请系统权限时，macOS 曾以缺少用途说明终止该隔离进程。读取两种构建的 Info.plist 确认中文说明均存在。该项测试改用 `open -n -W` 启动完整应用包。默认自动化模式仍使用模拟识别。真实设备端复测还在隔离副本的测试入口加载上述 IP 限制，未改动整机联网设置。
+5. 取十二页样稿第 8 页第一句「灯亮以前，不要回头！」，用系统合成音代替麦克风输入。改前诊断仅识别 4 / 8 个正文汉字，前半句 4 字需核对。修正后常规与减少动态效果各 3 轮，六轮均从 macOS 本机识别得到两个完整短语，共匹配 8 / 8 个正文汉字。含换行和标点在内共 11 个字标，首个短语从 0 开始，第二个从第 56,640 采样即 1.180 秒开始。选区仍为 109,440 帧即 2.280 秒。六轮识别与映射中位数 / P95 为 236.791 / 239.868 毫秒，不含权限弹窗及首次加载。六轮均使用有键盘焦点的窗口，发送 ⇧⌘R、M 按键事件，完成裁剪、A/B、手动校准、保存、撤销、预览与导出。六轮日志均未触发无焦点时的按钮回退。这六轮在听写处理修正后进行，随后只调整了退出清理和回归测试，其中录音输入与锚点的自动化事件仍在最终代码下复测。
+6. 逐一解码六份成片。视频均为 360 × 640、318 帧 H.264，双声道 48 kHz AAC，音视频均为 10.600 秒。每份 4 条字幕，第一句范围 700–2,980 毫秒。与首份逐帧比较其余五份，全部 1,590 对画面一致，解码音频摘要和字幕文件也一致。输入为合成样稿，不能据此推断方言、环境噪声或多人对白准确率。实录在听写关闭时已按约删除，未用人声重新跑自动对齐。
+7. 在调试退出和异常终止的隔离窗口后发现 12 个测试临时目录。逐一核对创建时间和 WAV 摘要，内容仅为合成样稿或空目录，已按目录清理。补充显式释放调试输入，并在应用正常终止时删除本进程登记的临时目录，避免最后一个试听面板仍持有样本。不扫描或清除其他进程的目录。独立测试副本故意用静态强引用保留一个临时对象到 AppKit 退出，核对进程结束后目录已不存在。单测还验证了重复清理和保留无关同名目录。强制杀进程或掉电时无法保证执行退出清理。
+
+未在 Intel、macOS 15 真机、外接音频接口及多种口音环境运行。未调用付费 ElevenLabs 或向真实平台上传，也未打包、公证、推送或发布。
+
+### 合并复核与文件索引
+
+复核时，主分支已包含合并提交 `80d4857`。更正前文对 6e90 快照的计数。以 `git diff --name-only bc76294 77154a2` 为准，共 48 个文件。逐文件核对原工作树和快照内容均一致，原工作树仍在 `bc76294` 的分离 HEAD。下表按相对第一父提交的变更列出，含测试与文档。可用 `git diff --name-status <提交>^1 <提交>` 复核。
+
+<details>
+<summary>展开查看各任务新增、修改的文件</summary>
+
+同一目录下省略重复路径。Studio 项均为 .swift，Tests 项保留扩展名。
+
+| 任务 | 提交 | 路径数 | 变动文件 |
+| --- | --- | ---: | --- |
+| A01 | `cffdb93` | 12 | 新增 根目录　VERIFICATION.md<br>新增 Studio　SoftwareUpdate、UpdateSettings<br>新增 Tests　UpdateChecks.swift<br>修改 根目录　README.md、Studio.xcconfig<br>修改 Scripts　ui-test.sh<br>修改 Studio　App、DebugTour、Settings、Studio<br>修改 Tests　Checks.swift |
+| P05 | `d1c0490` | 8 | 修改 根目录　VERIFICATION.md<br>修改 Studio　FilmAudio、FilmPlayback、FilmRenderer、FilmSyncView、PageResourceProvider<br>修改 Tests　Checks.swift、FilmAdvancedChecks.swift |
+| P01 | `6e6edaa` | 11 | 修改 根目录　README.md、VERIFICATION.md<br>修改 Scripts　bubble-benchmark.sh<br>修改 Studio　Canvas、CanvasGestures、CanvasInput、DebugBubbleBenchmark、DebugTour、EditorView、Shortcuts、Studio |
+| 6e90 | `80d4857` | 48 | 新增 Studio　BubblePreferences、BubbleSettings、BubbleShapePicker、DebugShapeTools、FilmSpeechAccount、FilmSpeechBatch、FilmSpeechControls、FilmSpeechEditor、FilmSpeechHistory、FilmSpeechImport、FilmSpeechLineView、FilmSpeechReview、FilmSpeechScript、FilmSpeechSettings、FilmSpeechStudio、FilmSpeechTags<br>新增 Tests　BubblePreferencesChecks.swift、FilmSpeechStudioChecks.swift<br>修改 根目录　README.md、VERIFICATION.md<br>修改 Scripts　ui-test.sh<br>修改 Studio　Actions、App、BalloonStyle、BubbleInspector、BubblePresets、ContextMenu、DebugFilm、DebugTour、Dialogue、EditorView、FilmAudio、FilmDraft、FilmExportSheet、FilmInspector、FilmPlayback、FilmRecording、FilmSheets、FilmSpeech、FilmView、FilmVoiceActions、FilmVoicesView、FilmWorkspace、Settings、Studio<br>修改 Tests　FilmAdvancedChecks.swift、FilmSpeechChecks.swift、PolishChecks.swift |
+| P02 | `9643c21` | 17 | 修改 根目录　README.md、VERIFICATION.md<br>修改 Scripts　bubble-benchmark.sh<br>修改 Studio　BezierTail、BubblePreview、Canvas、CanvasGestures、CanvasInput、DebugBubbleBenchmark、DebugPolish、DebugShapeTools、DebugTour、DebugWorkflow、Inspector、Paths、Renderer、Studio |
+| P03 | `5f2aaa4` | 13 | 修改 根目录　README.md、VERIFICATION.md<br>修改 Scripts　bubble-benchmark.sh<br>修改 Studio　Actions、Canvas、DebugBubbleBenchmark、Imaging、Inspector、LevelsControl、PhotoAdjustments、Renderer、Studio<br>修改 Tests　PhotoAdjustmentTests.swift |
+| P04 | `79bead9` | 11 | 新增 Studio　FilmHoldEncoder<br>修改 根目录　README.md、VERIFICATION.md<br>修改 Studio　FilmDelivery、FilmExport、FilmExportSheet、FilmMetal、FilmRenderer、MovieExport<br>修改 Tests　FilmAdvancedChecks.swift、FilmBench.swift |
+| P06 | `c6c3100` | 17 | 修改 根目录　VERIFICATION.md<br>修改 Studio　BatchExport、CreatorExport、Export、ExportDestination、ExportPlan、Imaging、Library、PageResourceProvider、Publication、Renderer、StripExport、Studio、WebP<br>修改 Tests　Checks.swift、ExportPlanTests.swift、PhotoAdjustmentTests.swift |
+| A02 | `bc32e83` | 56 | 修改 根目录　Studio.xcconfig、VERIFICATION.md<br>修改 Studio　App、BubbleInspector、BubblePresets、BubbleSettings、BubbleShapePicker、Canvas、Crop、DebugBubbleBenchmark、DebugFilm、DebugInput、DialoguePanel、Document、EditorView、Export、FilmExport、FilmExportSheet、FilmInspector、FilmPlayback、FilmRenderer、FilmSheets、FilmSpeech、FilmSpeechControls、FilmSpeechEditor、FilmSpeechHistory、FilmSpeechLineView、FilmSpeechSettings、FilmSpeechStudio、FilmSyncView、FilmTimeline、FilmView、FilmVoicesView、FilmWorkspace、FontRepairView、Inspector、LayerTools、Lettering、LetteringControls、LevelsControl、LibraryView、Motion、MovieDecoder、MovieExport、Outlines、PageInspector、PageStrip、Paths、PhotoAdjustments、Settings、Studio、StudioToolbar、TextLayout、TimelineView、UpdateSettings<br>修改 Tests　EditorChecks.swift |
+| A03 | `b1438f8` | 23 | 新增 Scripts　library-benchmark.sh<br>修改 根目录　README.md、VERIFICATION.md<br>修改 Scripts　ui-test.sh<br>修改 Studio　App、DebugBookBenchmark、DebugNavigation、DebugTour、FolderSidebar、FontRepair、LayerClipboard、Library、LibraryView、Studio<br>修改 Tests　Checks.swift、ClipboardTests.swift、DialogueTests.swift、FontRepairTests.swift、HistoryTests.swift、LayerTests.swift、LibraryAndSettingsChecks.swift、PublicationTests.swift、WorkflowTests.swift |
+| F03 | `d3767fd` | 26 | 新增 DouyinImport　base64.js<br>新增 Studio　FilmSubtitles、PublicationExport<br>新增 Tests　PublishingChecks.swift<br>修改 根目录　README.md、VERIFICATION.md<br>修改 DouyinImport　import.html、import.js、manifest.json、open.js、upload.js、video-input.js、video.js<br>修改 Studio　Archive、CreatorExport、DebugWorkflow、Export、ExportDestination、FilmDelivery、FilmExport、FilmExportSheet、FilmTransfer<br>修改 Tests　Checks.swift、ExportPlanTests.swift、FilmAdvancedChecks.swift、film_chrome.mjs |
+| F01 | `e5d7aec` | 24 | 新增 Studio　FilmMotion、FilmMotionControls<br>新增 Tests　FilmMotionChecks.swift<br>修改 根目录　README.md、VERIFICATION.md<br>修改 Studio　DebugFilm、FilmAudio、FilmDraft、FilmExport、FilmHoldEncoder、FilmInspector、FilmMetal、FilmRenderer、FilmSheets、FilmTimeline、FilmTiming、FilmView、FilmVoiceActions、FilmWorkspace、Lettering、Renderer、TextLayout<br>修改 Tests　Checks.swift、FilmBench.swift |
+| F02 | 本节所在提交 | 30 | 新增 根目录　Studio.entitlements<br>新增 Studio　FilmDeviceAlignment、FilmLocalVoice、FilmMicrophone、FilmRecordingSheet、FilmVoiceSession<br>新增 Tests　LocalVoiceChecks.swift<br>修改 根目录　Info.plist、README.md、Studio.xcconfig、VERIFICATION.md<br>修改 Scripts　ui-test.sh<br>修改 Studio　App、DebugFilm、DebugShapeTools、DebugTour、FilmAudio、FilmDraft、FilmInspector、FilmRecording、FilmSpeech、FilmSyncView、FilmTimeline、FilmTiming、FilmView、FilmVoicesView、FilmWorkspace、Shortcuts<br>修改 Tests　Checks.swift、FilmSpeechChecks.swift |
+
+</details>

@@ -53,6 +53,54 @@ final class FilmMockHTTP: URLProtocol, @unchecked Sendable {
 }
 
 extension Checks {
+    static func voiceBenchmark(_ root: URL) async throws {
+        let store = try AssetStore(root.appendingPathComponent("voice-assets"))
+        let file = root.appendingPathComponent("input.wav")
+        try FilmFixture.pulse(file, seconds: 10)
+        let source = try FilmAudio.ingest(file, into: store)
+        let clip = FilmClip(source, from: 4800, to: 475200)
+        let raw = root.appendingPathComponent("trimmed.wav")
+        let words = String(repeating: "灯塔亮了，我们回家。", count: 10)
+        let units = words.enumerated().map {
+            FilmAlignment.Unit(text: String($0.element), start: $0.offset * 4000, end: $0.offset * 4000 + 3900)
+        }
+        let alignment = FilmAlignment(units: units)
+        var cue = FilmCue(text: words)
+        cue.adopt(FilmTake(clips: [clip], transcript: words))
+        let clock = { ProcessInfo.processInfo.systemUptime }
+        let start = clock()
+        var checkSum = 0
+        for _ in 0..<100 {
+            let timing = FilmTextTiming(cue: cue, alignment: alignment)
+            checkSum += timing.marks.last!.sample + timing.uncertain.count
+        }
+        let mapped = clock()
+        try FilmAudio.writeWAV([clip], from: store, to: raw)
+        let written = clock()
+        let bank = try FilmAudio.ingest(raw, into: store)
+        let bins = try FilmAudio.waveform(bank, store: store)
+        let done = clock()
+        try check(bank.length == 470400 && bins.count == 1200)
+        print(String(format: "voice,%.4f,%.4f,%.4f,%d", (mapped - start) * 1000,
+                     (written - mapped) * 1000, (done - written) * 1000, checkSum))
+        let recognition = units.map { RecognizedWord(text: $0.text, start: $0.start, end: $0.end, confidence: 0.92) }
+        let t0 = clock()
+        let device = try DeviceAlignmentProvider.map(recognition, script: words, length: clip.length)
+        let t1 = clock()
+        let measured = try LocalVoiceSample.prepare(raw, scratch: VoiceScratch(), name: "测试.wav")
+        let t2 = clock()
+        try check(device.units.count == words.count && measured.peaks.count == 1200)
+        if let voice = SystemVoice.preferred(in: SystemVoice.inventory()) {
+            let t3 = clock()
+            let recording = try await voice.synthesize("灯塔亮了，我们回家。", rate: 1)
+            let t4 = clock()
+            let version = try recording.adopt(recording.suggested ?? recording.full, transcript: words, into: store)
+            print(String(format: "local,%.4f,%.4f,%.4f,%.4f,%.4f,%d", (t1-t0)*1000, (t2-t1)*1000,
+                         (t3-t2)*1000, (t4-t3)*1000, (clock()-t4)*1000, version.length))
+        }
+    }
+
+
     @MainActor static func filmSpeech(_ root: URL) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FilmMockHTTP.self]

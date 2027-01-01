@@ -144,11 +144,15 @@ struct SpeechResult {
     let data: Data
     let timing: FilmAlignment?
 }
-protocol FilmSpeech: Sendable {
+/// A timestamp provider need not expose voices, an account or synthesis.
+protocol SpeechAlignmentProvider: Sendable {
+    func align(_ file: URL, text: String) async throws -> FilmAlignment
+}
+
+protocol FilmSpeech: SpeechAlignmentProvider {
     func voices() async throws -> [SpeechVoice]
     func models() async throws -> [SpeechModel]
     func synthesize(_ text: String, voice: FilmVoice) async throws -> SpeechResult
-    func align(_ file: URL, text: String) async throws -> FilmAlignment
 }
 enum SpeechIssue: LocalizedError {
     case access, quota, parameters, unknown, limited, invalid

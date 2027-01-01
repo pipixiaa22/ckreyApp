@@ -34,6 +34,17 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
             try await stripBenchmark(root)
             return
         }
+        if CommandLine.arguments.contains("--device-voice") {
+            try await voiceInput(root, verifyTap: true)
+            try await systemVoice(root)
+            try await localAlignmentChecks(root)
+            try await localVoiceTransactions(root, render: true)
+            return
+        }
+        if CommandLine.arguments.contains("--voice-benchmark") {
+            try await voiceBenchmark(root)
+            return
+        }
         if CommandLine.arguments.contains("--motion-only") {
             try await motionChecks(root)
             return
@@ -93,6 +104,9 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         try await renderedText(root)
         try await filmChecks(root)
         try await motionChecks(root)
+        try await voiceInput(root)
+        try await localAlignmentChecks(root)
+        try await localVoiceTransactions(root, render: false)
         print("✓ All native checks passed")
     }
     static func pages() throws {

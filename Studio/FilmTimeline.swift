@@ -5,6 +5,7 @@ struct FilmWave: View {
     var start = 0.0
     var end = 1.0
     var tint: Color = .accentColor
+    var speech = false
     var body: some View {
         #if DEBUG
             let _ = { if BodyProbe.hit("wave") { Self._printChanges() } }()
@@ -16,7 +17,18 @@ struct FilmWave: View {
             for i in 0..<count {
                 let f = start + Double(i) / Double(count) * (end - start)
                 let position = Int(f * Double(peaks.count)).bounded(0, peaks.count - 1)
-                let peak = max(1, CGFloat(min(1, peaks[position])) * size.height * 0.49)
+                let amplitude: CGFloat
+                if speech {
+                    // Keep short, quiet consonants visible while trimming.
+                    // Use the live meter's dB scale only in speech editors.
+                    let next = start + Double(i + 1) / Double(count) * (end - start)
+                    let upper = Int(next * Double(peaks.count)).bounded(position + 1, peaks.count)
+                    let meter = VoiceMeter(peak: peaks[position..<upper].max() ?? 0)
+                    amplitude = CGFloat(meter.fraction)
+                } else {
+                    amplitude = CGFloat(min(1, peaks[position]))
+                }
+                let peak = max(1, amplitude * size.height * 0.49)
                 let x = size.width * (CGFloat(i) + 0.5) / CGFloat(count)
                 path.move(to: CGPoint(x: x, y: size.height / 2 - peak))
                 path.addLine(to: CGPoint(x: x, y: size.height / 2 + peak))

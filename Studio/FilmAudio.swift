@@ -116,6 +116,23 @@ enum FilmAudio {
         }
     }
 
+    static func writeWAV(_ source: URL, range: Range<Int>, padding: Int, to url: URL) throws {
+        let reader = try FilmAudioReader(source)
+        guard range.lowerBound >= 0, range.upperBound <= reader.length, !range.isEmpty,
+              (0...FilmClock.rate).contains(padding) else {
+            throw StudioError("录音区间无效。")
+        }
+        let silence = [Float](repeating: 0, count: padding * 2)
+        try writeBlocks(to: url, frames: range.count + padding * 2) { write in
+            if padding > 0 { try write(silence) }
+            for at in stride(from: range.lowerBound, to: range.upperBound, by: 16384) {
+                try Task.checkCancellation()
+                try write(reader.read(at: at, count: min(16384, range.upperBound - at)))
+            }
+            if padding > 0 { try write(silence) }
+        }
+    }
+
     static func writeVoices(_ plan: FilmPlan, from store: AssetStore, to url: URL) throws {
         let mix = FilmMixer(plan, store: store)
         try writeBlocks(to: url, frames: plan.encodedLength) { write in

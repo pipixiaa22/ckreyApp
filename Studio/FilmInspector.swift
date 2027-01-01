@@ -270,7 +270,11 @@ struct FilmInspector: View {
                 }
             }
             HStack {
+                Button("录音…") { work.openLocalVoice(cue.id) }.help(work.studio?.shortcuts.help(.recordLine) ?? "本机录音")
+                Button("系统试配…") { work.openLocalVoice(cue.id, mode: .system) }
                 Button("导入本句") { work.pickAudio(.cue(cue.id)) }
+            }.controlSize(.small).disabled(!work.playable(cue) || work.voiceTaskLabel != nil || work.loading)
+            HStack {
                 Button(cue.take == nil ? "用本句试音…" : "再生成一版…") {
                     work.requestJobs(ids: [cue.id], newVersion: cue.take != nil)
                 }.disabled(work.voiceTaskLabel != nil)
@@ -406,6 +410,11 @@ private struct FilmRow: View {
             .buttonStyle(PressStyle(scale: 0.985, hover: .none))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityLabel("第 \(work.shot?.number ?? 0) 页第 \(index + 1) 句，\(role)，\(cue.text)，\(status)")
+            Button { work.openLocalVoice(cue.id) } label: {
+                Image(systemName: "mic")
+            }
+            .studioButtons(.plain).disabled(!active || work.loading || work.voiceTaskLabel != nil)
+            .accessibilityLabel("为第 \(index + 1) 句录音").help(work.studio?.shortcuts.help(.recordLine) ?? "本句录音")
             Button {
                 work.playLine(cue.id)
             } label: {

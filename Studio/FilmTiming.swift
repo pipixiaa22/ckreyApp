@@ -8,11 +8,14 @@ struct FilmAlignment: Codable, Equatable {
         var start: Int
         var end: Int
         var loss: Double?
+        var confidence: Double?
+        var review: Bool?
     }
     var units: [Unit]
     var words: [Unit] = []
     var loss: Double?
     var normalized: Bool = false
+    var onDevice: Bool?
 
     func validate(length: Int) throws {
         guard !units.isEmpty, units.count <= 500_000, words.count <= 500_000 else {
@@ -22,7 +25,8 @@ struct FilmAlignment: Codable, Equatable {
             var previous = 0
             for token in list {
                 guard !token.text.isEmpty, token.start >= previous, token.end >= token.start,
-                    token.end <= length + 4800, token.loss?.isFinite != false
+                    token.end <= length + 4800, token.loss?.isFinite != false,
+                    token.confidence.map({ (0...1).contains($0) }) != false
                 else {
                     throw StudioError("时间标记超出录音或次序异常。请手动校准。")
                 }
@@ -57,10 +61,11 @@ struct FilmAlignment: Codable, Equatable {
                 guard range.contains(unit.start) else { return nil }
                 return Unit(
                     text: unit.text, start: unit.start - range.lowerBound,
-                    end: min(range.upperBound, unit.end) - range.lowerBound, loss: unit.loss)
+                    end: min(range.upperBound, unit.end) - range.lowerBound, loss: unit.loss,
+                    confidence: unit.confidence, review: unit.review)
             }
         }
-        return .init(units: cut(units), words: cut(words), loss: loss, normalized: normalized)
+        return .init(units: cut(units), words: cut(words), loss: loss, normalized: normalized, onDevice: onDevice)
     }
 }
 
@@ -73,6 +78,11 @@ struct FilmTextTiming {
     let marks: [FilmMark]
     let uncertain: [Int]
     let clipped: Bool
+
+    // Ambiguous readings deserve review even at high ASR confidence.
+    private static func risky(_ c: Character) -> Bool {
+        c.isNumber || "¥￥$£€%％〇两十百千万亿啪砰咚嘭哐哗咔嚓轰喵汪嗖嗡叮咣铛咯噗嘀嘟哒咻嘶噼咕咩嗷呜哼呃嗯".contains(c)
+    }
 
     static func letters(_ text: String) -> [Letter] {
         var offset = 0
@@ -91,7 +101,7 @@ struct FilmTextTiming {
     /// times even if a name or a numeral elsewhere was read differently.
     static func match(_ source: [Letter], to timing: FilmAlignment) -> ([Int: Int], [Int]) {
         let input = source.filter { !$0.key.isEmpty }
-        var spoken = [(key: String, sample: Int)]()
+        var spoken = [(key: String, sample: Int, review: Bool)]()
         // A provider can split an emoji or combining sequence across entries.
         // Rejoin before grapheme segmentation and map the start back to the unit.
         let joined = timing.units.map(\.text).joined()
@@ -102,7 +112,9 @@ struct FilmTextTiming {
                 cursor += 1
                 end += timing.units[cursor].text.utf16.count
             }
-            spoken.append((letter.key, timing.units[cursor].start))
+            let word = timing.units[cursor]
+            let review = word.review == true || (word.confidence.map { $0 < 0.65 } ?? false)
+            spoken.append((letter.key, word.start, review))
         }
         var i = 0
         var j = 0
@@ -111,6 +123,9 @@ struct FilmTextTiming {
         while i < input.count && j < spoken.count {
             if input[i].key == spoken[j].key {
                 result[input[i].offset] = spoken[j].sample
+                if spoken[j].review || (timing.onDevice == true && Self.risky(input[i].value)) {
+                    uncertain.append(input[i].offset)
+                }
                 i += 1
                 j += 1
                 continue
@@ -133,10 +148,19 @@ struct FilmTextTiming {
                 && spoken[j..<(j + dj)].allSatisfy { token in
                     token.key.allSatisfy { $0.isNumber || "零两〇点十百千万亿块元角分美金人民币年月日号负".contains($0) }
                 }
-            for letter in part {
-                // Read the complete currency/number as one visual unit.
-                if dj > 0 { result[letter.offset] = spoken[j].sample }
-                if !digits || dj == 0 { uncertain.append(letter.offset) }
+            for (n, letter) in part.enumerated() {
+                // Keep a normalized number together. For an unrecognized
+                // phrase, spread estimates over the measured word interval.
+                if dj > 0 {
+                    let start = spoken[j].sample
+                    if timing.onDevice == true && !digits && di > 1 {
+                        let end = j + dj < spoken.count ? spoken[j + dj].sample : timing.units.last?.end ?? start
+                        result[letter.offset] = start + max(0, end - start) * n / di
+                    } else {
+                        result[letter.offset] = start
+                    }
+                }
+                if !digits || dj == 0 || timing.onDevice == true { uncertain.append(letter.offset) }
             }
             if di == 0 && i < input.count { uncertain.append(input[i].offset) }
             i += di
@@ -293,6 +317,9 @@ struct FilmPlan {
         var notes = [String]()
         if output.width * output.height > 9_000_000 {
             problems.append("当前画幅超过编码像素上限。请选择 1,920 像素长边，或改用横屏或竖屏 4K。")
+        }
+        if draft.cues.contains(where: { $0.active?.systemVoice != nil }) {
+            notes.append("仍有系统试配音，请在使用成片前核对音色使用权或换成正式录音。")
         }
         let active = draft.scenes.compactMap { scene -> (FilmScene, PublicationPage, [FilmCue])? in
             guard let page = pages[scene.page] else {

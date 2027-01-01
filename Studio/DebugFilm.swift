@@ -90,6 +90,11 @@
             try await wait { work.player.image != nil }
             try require(studio.publication == original && !studio.dirty, "打开预览意外更改漫画")
             try require(work.plan?.shots.map(\.number) == [8, 2, 5], "选页顺序")
+            let voiceTest = ProcessInfo.processInfo.environment["MANGA_LOCAL_VOICE"]
+            if voiceTest == "1" || voiceTest == "speech" {
+                try await checkLocalVoice(window, studio, work, recognize: voiceTest == "speech", capture: capture)
+                return
+            }
             if motion {
                 guard let first = work.scene.cues.first else { throw StudioError("缺少运镜测试对白") }
                 work.panel = .scene
@@ -453,6 +458,249 @@
             try output.write(from: samples)
         }
     }
+
+    private actor TourInput: VoiceInput {
+        var starts = 0
+        let sample: LocalVoiceSample?
+        init(sample: LocalVoiceSample?) { self.sample = sample }
+        private var url: URL?
+        private var clock = ContinuousClock.now
+        func start(_ file: URL) async throws {
+            starts += 1
+            if starts == 1 { throw LocalVoiceIssue.microphoneDenied }
+            url = file
+            clock = .now
+        }
+        func meter() throws -> VoiceMeter {
+            let elapsed = clock.duration(to: .now).components
+            return .init(seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18, peak: 0.24)
+        }
+        func finish() throws {
+            if let sample, let url {
+                try FileManager.default.copyItem(at: sample.store.url(sample.source.ref), to: url)
+                self.url = nil
+                return
+            }
+            guard let url, let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+                  let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000)
+            else { throw StudioError("录音测试未就绪") }
+            pcm.frameLength = 48000
+            for i in 0..<48000 {
+                pcm.floatChannelData![0][i] = (14400..<33600).contains(i) ? 0.03 * sin(Float(i) * 0.032) : 0
+            }
+            let writer = try VoicePCMWriter(url, format: format, streaming: false)
+            writer.append(pcm)
+            try writer.finish()
+            self.url = nil
+        }
+        func cancel() { url = nil }
+    }
+
+    private actor TourAlignment: SpeechAlignmentProvider {
+        var attempts = 0
+        private let recognize: Bool
+        private var completion: Result<Void, Error>?
+        init(recognize: Bool) { self.recognize = recognize }
+        func waitForResult() async throws {
+            for _ in 0..<6000 {
+                if let completion { return try completion.get() }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw StudioError("本机识别测试超时")
+        }
+        func align(_ file: URL, text: String) async throws -> FilmAlignment {
+            attempts += 1
+            if attempts == 1 { throw LocalVoiceIssue.speechDenied }
+            if attempts == 2 {
+                throw DeviceAlignmentProvider.recognitionError(NSError(domain: "kLSRErrorDomain", code: 201))
+            }
+            let length = try FilmAudioReader(file).length
+            if recognize {
+                let start = ProcessInfo.processInfo.systemUptime
+                do {
+                    let response = try await DeviceAlignmentProvider(language: "zh-CN").align(file, text: text)
+                    guard response.onDevice == true, !response.words.isEmpty,
+                          response.units.count == FilmTextTiming.letters(text).count else {
+                        throw StudioError("未获得本机词标")
+                    }
+                    let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                    let count = response.units.filter { $0.review == true }.count
+                    print("device alignment", length, response.words.count, response.units.count, count, elapsed)
+                    completion = .success(())
+                    return response
+                } catch {
+                    completion = .failure(error)
+                    throw error
+                }
+            }
+            return try DeviceAlignmentProvider.map([
+                RecognizedWord(text: text, start: 2400, end: length - 1200, confidence: 0.42)
+            ], script: text, length: length)
+        }
+    }
+
+    extension DebugTour {
+        private static func checkLocalVoice(_ window: NSWindow, _ studio: Studio, _ work: FilmWorkspace,
+                                             recognize: Bool,
+                                             capture: @MainActor (String) async throws -> Void) async throws {
+            guard let cue = work.cue else { throw StudioError("没有测试对白") }
+            var sample: LocalVoiceSample?
+            if recognize {
+                let voices = await Task.detached { SystemVoice.inventory().filter { $0.language == "zh-CN" } }.value
+                guard let voice = SystemVoice.preferred(in: voices) else { throw LocalVoiceIssue.noVoice }
+                sample = try await voice.synthesize(cue.reading, rate: 1)
+            }
+            let input = TourInput(sample: sample), alignment = TourAlignment(recognize: recognize)
+            work.testInput = input
+            work.testAlignment = alignment
+            defer {
+                work.testInput = nil
+                work.testAlignment = nil
+            }
+            let previous = studio.library.root.appendingPathComponent("旧候选.wav")
+            try blankRecording(previous)
+            let source = try FilmAudio.ingest(previous, into: work.store)
+            work.editCue(cue.id, "测试原录音") { FilmRecording.bind(source, to: &$0) }
+            let before = studio.publication
+            func wait(_ name: String, _ condition: () -> Bool) async throws {
+                for _ in 0..<500 {
+                    if condition() { return }
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+                throw StudioError("本机配音验证超时 · " + name + " · " + (work.problem ?? studio.warning ?? ""))
+            }
+            func hotkey(_ panel: NSWindow, code: UInt16 = 15, text: String = "r",
+                        flags: NSEvent.ModifierFlags = [.command, .shift]) async throws {
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, characters: flags.contains(.shift) ? text.uppercased() : text,
+                        charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+                    else { throw StudioError("无法生成录音快捷键") }
+                    if !panel.isKeyWindow {
+                        guard type == .keyDown else { continue }
+                        if panel === window {
+                            guard let chord = KeyChord(e), studio.shortcuts.action(for: chord) == .recordLine,
+                                  studio.available(.recordLine) else { throw StudioError("录音快捷键未注册") }
+                            print("No key window · dispatch recording chord via shortcut handler")
+                            studio.performShortcut(.recordLine)
+                        } else if code == 46 {
+                            print("No key window · use the M marker button")
+                            try await tap(panel, 568, 276)
+                        } else if panel.performKeyEquivalent(with: e) {
+                            print("No key window · recording shortcut handled by sheet")
+                        } else {
+                            print("No key window · click recording control")
+                            try await tap(panel, 75, 188)
+                        }
+                    } else { NSApp.postEvent(e, atStart: false) }
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            func tap(_ sheet: NSWindow, _ x: CGFloat, _ top: CGFloat) async throws {
+                try await pointer(sheet, from: CGPoint(x: x, y: sheet.frame.height - top))
+            }
+            try await wait("准备") { work.player.image != nil && work.plan != nil }
+            try await capture("local-row")
+            try await hotkey(window)
+            try await wait("打开录音") { work.panel == .record && window.attachedSheet != nil }
+            guard let panel = window.attachedSheet else { throw StudioError("无法打开录音面板") }
+            try await capture("local-start")
+            try await hotkey(panel)
+            try await capture("local-denied")
+            guard await input.starts == 1, studio.publication == before, !work.localVoiceBusy else {
+                throw StudioError("拒绝麦克风权限后草稿改变或快捷键未触发")
+            }
+            try await hotkey(panel)
+            try await wait("录音") { work.localVoiceBusy }
+            try await capture("local-meter")
+            try await hotkey(panel)
+            try await wait("停止录音") { !work.localVoiceBusy }
+            try await capture("local-trim")
+            try await tap(panel, panel.frame.width - 70, panel.frame.height - 33)
+            try await wait("采用录音") { work.panel == nil && window.attachedSheet == nil }
+            let expected = sample.map { ($0.suggested ?? $0.full).count } ?? 27840
+            guard work.cue?.take?.length == expected && work.cue?.takes.count == 2 else {
+                throw StudioError("未保留旧候选或裁剪长度有误")
+            }
+            studio.undo()
+            work.sync()
+            guard studio.publication == before else { throw StudioError("按句录音撤销失败") }
+            studio.undo(true)
+            work.sync()
+            try await wait("重做录音") { work.player.image != nil }
+            let captured = studio.publication
+            work.panel = .sync
+            try await wait("打开校准") { window.attachedSheet != nil }
+            guard let sync = window.attachedSheet else { throw StudioError("没有校准面板") }
+            try await capture("local-sync")
+            try await tap(sync, 381, 32)
+            try await wait("校准中录音") { sync.attachedSheet != nil }
+            if let nested = sync.attachedSheet {
+                try await tap(nested, 45, nested.frame.height - 33)
+                try await wait("关闭嵌套录音") { sync.attachedSheet == nil }
+            }
+            try await tap(sync, 461, 32)
+            try await capture("local-speech-denied")
+            guard await alignment.attempts == 1 && studio.publication == captured else {
+                throw StudioError("语音识别拒绝后改变草稿")
+            }
+            try await tap(sync, 461, 32)
+            try await capture("local-dictation-disabled")
+            guard await alignment.attempts == 2 && studio.publication == captured else {
+                throw StudioError("系统听写未开启时改变草稿")
+            }
+            try await tap(sync, 461, 32)
+            if recognize { try await alignment.waitForResult() }
+            try await capture("local-align")
+            try await hotkey(sync, code: 46, text: "m", flags: [])
+            try await capture("local-mark")
+            try await tap(sync, sync.frame.width - 55, sync.frame.height - 32)
+            try await wait("应用校准") { work.panel == nil && window.attachedSheet == nil }
+            guard let take = work.cue?.take, let ref = take.alignment,
+                  try FilmAlignment.read(ref, store: work.store, length: take.length).onDevice == true,
+                  work.cue?.anchors.count == 1 else { throw StudioError("本机校准或 M 打点失败") }
+            work.openLocalVoice(cue.id, mode: .system)
+            try await wait("系统试配") { window.attachedSheet != nil }
+            guard let system = window.attachedSheet else { throw StudioError("缺少系统试配") }
+            try await capture("local-system")
+            try await tap(system, 68, 237)
+            try await wait("准备试听") { !work.localVoiceBusy }
+            try await capture("local-draft")
+            try await tap(system, 70, system.frame.height - 111)
+            guard work.player.playingTake == take.id else { throw StudioError("A 未试听旧版") }
+            try await tap(system, 176, system.frame.height - 111)
+            guard let trial = work.player.playingTake, trial != take.id else { throw StudioError("B 未切换本次试配") }
+            work.player.stopAudition()
+            try await tap(system, system.frame.width - 70, system.frame.height - 33)
+            try await wait("采用试配") { window.attachedSheet == nil && work.panel == nil }
+            guard work.cue?.take?.systemVoice != nil, work.cue?.takes.count == 3 else {
+                throw StudioError("未生成系统候选")
+            }
+            try await wait("重载") { work.player.image != nil }
+            try await capture("local-adopted")
+            studio.undo()
+            work.sync()
+            try await wait("恢复校准版本") { work.player.image != nil && work.cue?.take?.id == take.id }
+            work.playLine(cue.id)
+            try await Task.sleep(for: .milliseconds(350))
+            guard work.player.error == nil, work.player.head > (work.line?.box ?? 0) else { throw StudioError("试听失败") }
+            work.player.pause()
+            guard await studio.save(), let project = studio.project, try studio.library.load(project.id) == studio.publication
+            else { throw StudioError("录音未完整保存") }
+            let snapshot = studio.publication
+            let store = work.store
+            let movie = studio.library.root.appendingPathComponent("offline.mp4")
+            let draft = work.draft
+            let options = try await Task.detached { try FilmPlan(book: snapshot, draft: draft, store: store, edge: 640) }.value
+            let stats = try await FilmExport.write(options, store: store, to: movie, subtitles: .init(replace: false))
+            guard stats.frames == options.frames, options.hasSound else { throw StudioError("离线配音导出失败") }
+            let verificationSource = recognize ? "系统音色与真实本机词标" : "合成信号与模拟词标"
+            print("✓ \(verificationSource)、模拟权限拒绝和听写关闭、快捷键、裁剪、A/B 试听、M 校准、试配、撤销与成片")
+
+        }
+    }
+
     private final class DebugSpeechHTTP: URLProtocol, @unchecked Sendable {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

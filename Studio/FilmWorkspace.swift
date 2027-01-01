@@ -2,7 +2,7 @@ import AppKit
 import Observation
 
 enum FilmPanel: String, Identifiable {
-    case pages, roles, speech, generate, assign, sync, music, effects, scene, export, split, overview
+    case pages, roles, speech, generate, assign, sync, music, effects, scene, export, split, overview, record
     var id: Self { self }
 }
 enum FilmImport {
@@ -33,6 +33,13 @@ enum FilmImport {
     var panel: FilmPanel?
     var showTimeline = false
     var effectID: UUID?
+    var localVoiceMode: LocalVoiceMode = .microphone
+    var localVoiceBusy = false
+    var systemVoiceID: String?
+    #if DEBUG
+        @ObservationIgnored var testInput: (any VoiceInput)?
+        @ObservationIgnored var testAlignment: (any SpeechAlignmentProvider)?
+    #endif
     var showEffects = true
     var ordering: [UUID]?
     var assigningRole: UUID?
@@ -69,7 +76,7 @@ enum FilmImport {
     private var savedPosition: (scene: UUID, local: Int)?
     private(set) var lines: [FilmCue] = []
     private var enabled = Set<UUID>()
-    var running: Bool { loading || voiceTaskLabel != nil || delivery.running }
+    var running: Bool { loading || localVoiceBusy || voiceTaskLabel != nil || delivery.running }
 
     init(studio: Studio, draft: FilmDraft) {
         self.studio = studio

@@ -51,8 +51,20 @@ else
     ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24:duration=2 -c:v libx264 "$dir/fixtures/sample.mp4"
   fi
 fi
-MANGA_STUDIO_TEST_ROOT="$dir" MANGA_STUDIO_UI_CHECK=1 .build/Build/Products/Debug/漫格.app/Contents/MacOS/漫格 \
-  -library-sidebar-visible YES -library-sidebar-width 210
+app="$PWD/.build/Build/Products/Debug/漫格.app"
+if [[ "${1:-}" == "--film" && "${MANGA_LOCAL_VOICE:-}" == speech ]]; then
+  # LaunchServices attributes the literal Speech usage description and
+  # permission prompt to the app bundle instead of the calling terminal.
+  open -n -W --env MANGA_STUDIO_TEST_ROOT="$dir" --env MANGA_STUDIO_UI_CHECK=1 \
+    --env MANGA_STUDIO_FILM_CHECK=1 --env MANGA_LOCAL_VOICE=speech \
+    --env MANGA_STUDIO_TEST_REDUCED="${MANGA_STUDIO_TEST_REDUCED:-0}" \
+    --stdout "$dir/speech.log" --stderr "$dir/speech-errors.log" "$app" \
+    --args -library-sidebar-visible YES -library-sidebar-width 210
+  cat "$dir/speech.log"
+else
+  MANGA_STUDIO_TEST_ROOT="$dir" MANGA_STUDIO_UI_CHECK=1 "$app/Contents/MacOS/漫格" \
+    -library-sidebar-visible YES -library-sidebar-width 210
+fi
 cat "$dir/result.txt"
 test "$(cat "$dir/result.txt")" = ok
 if [[ "${1:-}" == "--shapes" ]]; then

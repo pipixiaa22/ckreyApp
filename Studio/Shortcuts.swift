@@ -66,7 +66,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case lines, blur, mosaic, manga, collage, dual, meme
     case duplicate, groupLayers, ungroupLayers, copyStyle, pasteStyle, fit, actual, zoomIn, zoomOut
     case newProject, open, home, search, save, export, archive, append, previous, next
-    case play, markIn, markOut, fullScreen
+    case play, markIn, markOut, fullScreen, recordLine
 
     var id: String { rawValue }
     var group: ShortcutGroup {
@@ -76,7 +76,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .duplicate, .groupLayers, .ungroupLayers, .copyStyle, .pasteStyle, .fit, .actual, .zoomIn, .zoomOut:
             .canvas
         case .newProject, .open, .home, .search, .save, .export, .archive, .append, .previous, .next: .file
-        case .play, .markIn, .markOut, .fullScreen: .video
+        case .play, .markIn, .markOut, .fullScreen, .recordLine: .video
         }
     }
 
@@ -123,6 +123,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .markIn: ("设为入点", KeyChord("["))
         case .markOut: ("设为出点", KeyChord("]"))
         case .fullScreen: ("全屏", KeyChord("f"))
+        case .recordLine: ("为本句录音", KeyChord("r", [.command, .shift]))
         }
     }
 }
@@ -152,12 +153,16 @@ struct Shortcuts: Equatable {
                 try? loaded.set(action.initial, for: action)
             }
         }
+        if !preferences.bool(forKey: Self.key + "-record"), map[ShortcutAction.recordLine.rawValue] == nil {
+            try? loaded.set(ShortcutAction.recordLine.initial, for: .recordLine)
+        }
         self = loaded
     }
 
     func store(in preferences: UserDefaults) {
         preferences.set(try? JSONEncoder().encode(values), forKey: Self.key)
         preferences.set(true, forKey: Self.key + "-layers")
+        preferences.set(true, forKey: Self.key + "-record")
     }
 
     subscript(_ action: ShortcutAction) -> KeyChord? { values[action.rawValue] }
@@ -175,8 +180,8 @@ struct Shortcuts: Equatable {
             if let other = self.action(for: chord), other != action {
                 throw StudioError("“\(chord.label)”已用于“\(other.title)”。请先清除原绑定或换一个快捷键。")
             }
-            if action.group == .file && chord.menuShortcut == nil {
-                throw StudioError("项目和页面命令在画布外也可用，请同时按住 ⌘ 或 ⌃。")
+            if (action.group == .file || action == .recordLine) && chord.menuShortcut == nil {
+                throw StudioError("画布外的命令请同时按住 ⌘ 或 ⌃。")
             }
         }
         values[action.rawValue] = chord
@@ -195,9 +200,14 @@ extension Studio {
     func supports(_ action: ShortcutAction) -> Bool {
         if showingFilm {
             if filmSession?.panel != nil { return false }
+            if action == .recordLine {
+                guard let filmSession, let cue = filmSession.cue else { return false }
+                return filmSession.playable(cue) && !filmSession.loading && filmSession.voiceTaskLabel == nil
+            }
             return [.save, .home, .archive, .export, .play, .previous, .next].contains(action)
         }
         switch action {
+        case .recordLine: return false
         case .newProject, .open, .append: return true
         case .search: return true
         case .save: return editing && !publication.isEmpty
@@ -222,6 +232,9 @@ extension Studio {
         if showingFilm, let session = filmSession {
             switch action {
             case .save: session.save()
+            case .recordLine:
+                guard !(NSApp?.keyWindow?.firstResponder is NSTextView), let cue = session.cueID else { return }
+                session.openLocalVoice(cue)
             case .home: returnToComic()
             case .archive: exportProject()
             case .export: session.panel = .export
@@ -275,6 +288,7 @@ extension Studio {
         case .markIn: player.mark(true)
         case .markOut: player.mark(false)
         case .fullScreen: canvas?.window?.toggleFullScreen(nil)
+        case .recordLine: break
         }
     }
 }

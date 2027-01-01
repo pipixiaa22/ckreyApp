@@ -53,8 +53,40 @@
                 try post(.leftMouseUp, point, in: sheet ?? window)
                 try await Task.sleep(for: .milliseconds(330))
             }
+            // A persistent scrollbar reserves space inside the inspector.
+            // Anchor both the buttons and grid to its actual clip view.
+            func shapeViewport(_ view: NSView) -> CGRect? {
+                if let scroll = view as? NSScrollView, !scroll.isHiddenOrHasHiddenAncestor {
+                    let clip = scroll.contentView
+                    let area = clip.convert(clip.bounds, to: nil)
+                    let header = CGPoint(x: window.frame.width - 145, y: window.frame.height - 111)
+                    if area.minX > window.frame.width / 2 && area.contains(header) { return area }
+                }
+                for child in view.subviews {
+                    if let area = shapeViewport(child) { return area }
+                }
+                return nil
+            }
+            studio.openFile(studio.library.root.appendingPathComponent("fixtures/workflow.sbe"))
+            try await wait { studio.editing && studio.busy == nil && studio.canvas != nil && !studio.loadingPage }
+            studio.addBubble("thought", at: CGPoint(x: 668, y: 836))
+            studio.editBubble { $0.setText("先听听海浪吧。") }
+            studio.canvas?.fit()
+            studio.canvas?.focus()
+            try require(await studio.save(), "保存基准工程")
+            let before = studio.publication
+            let revision = studio.revision
+            let selected = studio.selection
+            try await capture("shapes-start")
+            guard let view = window.contentView, let area = shapeViewport(view) else {
+                throw StudioError("找不到形状检查器的滚动区域")
+            }
+            let w = area.maxX
+            let grid = BubbleGridLayout(width: area.width - 32, count: studio.bubbleOrder.keys.count)
+            print("形状面板可用宽度", area.width)
             func slot(_ i: Int) -> CGPoint {
-                CGPoint(x: window.frame.width - 259 + CGFloat(i % 4) * 65, y: 155 + CGFloat(i / 4) * 56)
+                let cell = grid.rect(i)
+                return CGPoint(x: area.minX + 16 + cell.midX, y: 130 + cell.midY)
             }
             func drag(_ index: Int, to end: CGPoint, sample: Bool = false) async throws {
                 let start = slot(index)
@@ -67,18 +99,6 @@
                 try post(.leftMouseUp, end, in: window)
                 try await Task.sleep(for: .milliseconds(350))
             }
-            studio.openFile(studio.library.root.appendingPathComponent("fixtures/workflow.sbe"))
-            try await wait { studio.editing && studio.busy == nil && studio.canvas != nil && !studio.loadingPage }
-            studio.addBubble("thought", at: CGPoint(x: 668, y: 836))
-            studio.editBubble { $0.setText("先听听海浪吧。") }
-            studio.canvas?.fit()
-            studio.canvas?.focus()
-            try require(await studio.save(), "保存基准工程")
-            let before = studio.publication
-            let revision = studio.revision
-            let selected = studio.selection
-            let w = window.frame.width
-            try await capture("shapes-start")
             try await click(w - 57, 112)
             try await capture("shapes-custom")
             try await click(slot(9).x, slot(9).y)

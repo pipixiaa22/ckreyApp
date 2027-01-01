@@ -106,6 +106,7 @@ struct MangaStudioApp: App {
 final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var studio: Studio?
     weak var connectedWindow: NSWindow?
+    func applicationWillTerminate(_ notification: Notification) { VoiceScratch.removeOnTermination() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let studio, !MangaStudioApp.isMeasuring else { return .terminateNow }

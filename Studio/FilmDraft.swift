@@ -123,6 +123,7 @@ struct FilmTake: Codable, Equatable, Identifiable {
     var requestKey: String?
     var alignment: AssetRef?
     var createdAt: Date?
+    var systemVoice: String?
     var length: Int { clips.reduce(0) { $0 + $1.length } }
     var refs: Set<AssetRef> {
         var result = Set(clips.map { $0.source.ref })
@@ -206,7 +207,10 @@ struct FilmCue: Codable, Identifiable, Equatable {
     var state: String {
         if silent { return "静默" }
         if stale { return "待更新" }
-        if let take { return take.voice == nil ? "录音" : "已生成" }
+        if let take {
+            if take.systemVoice != nil { return "系统试配" }
+            return take.voice == nil ? "录音" : "已生成"
+        }
         return "待配音"
     }
     var valid: Bool {

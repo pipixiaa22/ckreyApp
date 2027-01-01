@@ -6,6 +6,7 @@ struct FilmTrimView: View {
     let peaks: [Float]
     let lower: Int
     let upper: Int
+    var speech = false
     let commit: (Range<Int>) -> Void
     @State private var drag: Range<Int>?
     var body: some View {
@@ -18,7 +19,7 @@ struct FilmTrimView: View {
                 ZStack(alignment: .leading) {
                     Color.secondary.opacity(0.08)
                     Rectangle().fill(Color.accentColor.opacity(0.16)).frame(width: x1 - x0).offset(x: x0)
-                    FilmWave(peaks: peaks, tint: .secondary)
+                    FilmWave(peaks: peaks, tint: .secondary, speech: speech)
                     handle(left: true, width: width).offset(x: x0 - 6)
                     handle(left: false, width: width).offset(x: x1 - 6)
                 }.coordinateSpace(name: "trim-" + source.ref.asset)
@@ -162,7 +163,7 @@ private struct MarkWave: View {
                 let width = max(1, geometry.size.width)
                 ZStack(alignment: .leading) {
                     Color.secondary.opacity(0.06)
-                    FilmWave(peaks: local.peaks)
+                    FilmWave(peaks: local.peaks, speech: true)
                     if local.peaks.isEmpty && local.issue == nil { ProgressView().frame(width: width) }
                     Canvas { context, size in
                         for (i, value) in values.enumerated() {
@@ -218,6 +219,7 @@ private struct MarkWave: View {
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard !(event.window?.firstResponder is NSTextView), event.window?.isKeyWindow == true,
+                    event.window?.sheetParent?.sheetParent == nil,
                     event.modifierFlags.intersection([.command, .control, .option]).isEmpty, !event.isARepeat
                 else { return event }
                 if event.keyCode == 49 {
@@ -240,6 +242,28 @@ private struct MarkWave: View {
     }
 }
 
+struct LocalAlignmentMenu: View {
+    @AppStorage("film-alignment-language") private var language = "zh-CN"
+    let title: String
+    let action: (String) -> Void
+    private let choices = ["zh-CN", "zh-TW", "zh-HK", "en-US", "ja-JP", "ko-KR", "fr-FR", "es-ES", "de-DE"]
+    var body: some View {
+        Menu {
+            ForEach(choices, id: \.self) { code in
+                Button {
+                    language = code
+                    action(code)
+                } label: {
+                    let label = Locale.current.localizedString(forIdentifier: code) ?? code
+                    if language == code { Label(label, systemImage: "checkmark") } else { Text(label) }
+                }
+            }
+        } label: { Text(title) } primaryAction: { action(language) }
+            .fixedSize()
+            .help("在本机识别当前录音，不上传。当前语言为 " + (Locale.current.localizedString(forIdentifier: language) ?? language))
+    }
+}
+
 struct FilmSyncSheet: View {
     let work: FilmWorkspace
     @StateObject private var local = MarkPlayer()
@@ -251,6 +275,9 @@ struct FilmSyncSheet: View {
     @State private var question = false
     @State private var running = false
     @State private var issue = ""
+    @State private var recording = false
+    @State private var deviceIssue: LocalVoiceIssue?
+    @State private var stagedTiming: FilmTextTiming?
     @State private var alignmentJob: Task<Void, Never>?
     @State private var newAlignment: AssetRef?
     @State private var originalID: UUID?
@@ -261,7 +288,15 @@ struct FilmSyncSheet: View {
                 HStack {
                     Text("校准配音与显字").font(.title2.bold())
                     Spacer()
+                    if work.playable(cue) {
+                        Button("录音…") {
+                            local.stop()
+                            recording = true
+                        }.keyboardShortcut(work.studio?.shortcuts[.recordLine]?.menuShortcut)
+                            .disabled(running || work.loading || work.voiceTaskLabel != nil)
+                    }
                     if cue.active != nil && work.playable(cue) {
+                        LocalAlignmentMenu(title: "本机对齐") { align(cue, language: $0) }.disabled(running)
                         Button("在线对齐…") { question = true }.disabled(running)
                     }
                 }
@@ -302,7 +337,10 @@ struct FilmSyncSheet: View {
                 }
                 FilmSlider("显字整体偏移", initial: shift, range: -2...2) { shift = $0 }
                 if running { ProgressView("正在对齐选中的录音…") }
-                if !issue.isEmpty { Text(issue).foregroundStyle(.orange).lineLimit(3) }
+                if !issue.isEmpty {
+                    Text(issue).foregroundStyle(.orange).lineLimit(3)
+                    VoiceSettingsLink(issue: deviceIssue)
+                }
                 Divider()
                 HStack {
                     Button(running ? "停止对齐" : "取消校准") {
@@ -317,8 +355,16 @@ struct FilmSyncSheet: View {
             }
         }
         .padding(20).frame(width: 636)
+        .sheet(isPresented: $recording) {
+            if let cue = work.cue { FilmRecordingSheet(work: work, cue: cue, mode: .microphone) }
+        }
         .task(id: work.cue?.active?.id) {
             guard let cue = work.cue else { return }
+            alignmentJob?.cancel()
+            stagedTiming = nil
+            deviceIssue = nil
+            issue = ""
+            clipIndex = 0
             originalID = cue.active?.id
             originalClips = cue.active?.clips ?? []
             offsets = cue.anchors.map(\.offset)
@@ -346,7 +392,7 @@ struct FilmSyncSheet: View {
 
     private func letterBox(_ cue: FilmCue) -> some View {
         let letters = meaningful(cue)
-        let uncertain = Set(work.line?.timing.uncertain ?? [])
+        let uncertain = Set(stagedTiming?.uncertain ?? work.line?.timing.uncertain ?? [])
         return ScrollView(.horizontal) {
             LazyHStack(spacing: 4) {
                 ForEach(letters, id: \.offset) { item in
@@ -360,7 +406,7 @@ struct FilmSyncSheet: View {
                                 Text(String(format: "%.2f", FilmClock.seconds(values[index]))).font(
                                     .caption2.monospacedDigit())
                             } else if uncertain.contains(item.offset) {
-                                Text("估算").font(.caption2).foregroundStyle(.orange)
+                                Text("需核对").font(.caption2).foregroundStyle(.orange)
                             } else {
                                 Text("自动").font(.caption2).foregroundStyle(.secondary)
                             }
@@ -411,7 +457,7 @@ struct FilmSyncSheet: View {
             }.disabled(running)
             FilmTrimView(
                 source: clip.source, peaks: work.waveforms[clip.source.ref] ?? [],
-                lower: clip.lower, upper: clip.upper
+                lower: clip.lower, upper: clip.upper, speech: true
             ) { span in
                 if span.lowerBound > clip.lower || span.upperBound < clip.upper {
                     guard work.studio?.confirm("确认裁剪录音？", "可能截断发音。旧版会留在候选中，原件不会改变。", action: "裁剪") == true else {
@@ -426,16 +472,18 @@ struct FilmSyncSheet: View {
         }
     }
 
-    private func align(_ cue: FilmCue) {
-        guard work.playable(cue) else {
-            issue = "该对白已停用，请检查漫画原稿。"
+    private func align(_ cue: FilmCue, language: String? = nil) {
+        guard work.playable(cue), let take = cue.active, !running else {
+            issue = "该对白已停用或没有可用录音。"
             return
         }
-        guard let service = work.service, let take = cue.active else {
-            issue = "请先在「角色与音色」连接 ElevenLabs。"
-            return
-        }
+        deviceIssue = nil
+        let service: any SpeechAlignmentProvider
+        if let language { service = work.localAligner(language) }
+        else if let online = work.service { service = online }
+        else { issue = "请先连接 ElevenLabs，或选择本机对齐。"; return }
         local.stop()
+        issue = ""
         running = true
         alignmentJob = Task {
             defer { running = false }
@@ -443,9 +491,24 @@ struct FilmSyncSheet: View {
                 let alignment = try await FilmRecording.align(
                     take.clips, transcript: cue.reading, service: service, store: work.store)
                 try Task.checkCancellation()
-                newAlignment = try alignment.store(in: work.store, length: take.length)
-                issue = "已对齐，应用后可在成片中试听。已有手动点仍优先。"
-            } catch is CancellationError { issue = "已停止，已提交的对齐请求可能计费。" } catch { issue = error.localizedDescription }
+                let result = try await Task.detached(priority: .userInitiated) { [store = work.store] in
+                    (try alignment.store(in: store, length: take.length), FilmTextTiming(cue: cue, alignment: alignment))
+                }.value
+                try Task.checkCancellation()
+                guard work.cue == cue, work.panel == .sync else { throw LocalVoiceIssue.expired }
+                newAlignment = result.0
+                stagedTiming = result.1
+                let uncertain = result.1.uncertain.count
+                let label = language == nil ? "在线" : "本机"
+                issue = "\(label)对齐完成。"
+                    + (uncertain > 0 ? "\(uncertain) 处需核对，请试听并按 M 修正。" : "请试听后应用。")
+                    + "手动点优先。"
+            } catch is CancellationError {
+                issue = language == nil ? "已停止，已提交的对齐请求可能计费。" : "已停止本机对齐。"
+            } catch {
+                deviceIssue = error as? LocalVoiceIssue
+                issue = error.localizedDescription
+            }
         }
     }
     private func apply(_ cue: FilmCue) {
@@ -474,6 +537,7 @@ struct FilmSplitSheet: View {
     @State private var question = false
     @State private var running = false
     @State private var error = ""
+    @State private var deviceIssue: LocalVoiceIssue?
     @State private var job: Task<Void, Never>?
     @State private var peaks: [Float] = []
     var body: some View {
@@ -481,7 +545,7 @@ struct FilmSplitSheet: View {
             Text("把一段录音分给多句对白").font(.title2.bold())
             if let clip {
                 Text(clip.source.name).lineLimit(1)
-                FilmTrimView(source: clip.source, peaks: peaks, lower: clip.lower, upper: clip.upper) { range in
+                FilmTrimView(source: clip.source, peaks: peaks, lower: clip.lower, upper: clip.upper, speech: true) { range in
                     cuts = []
                     alignment = nil
                     self.clip = FilmClip(clip.source, from: range.lowerBound, to: range.upperBound)
@@ -496,7 +560,9 @@ struct FilmSplitSheet: View {
                         alignment = nil
                     }
                     Spacer()
-                    Button("按朗读稿在线分句…") { question = true }.disabled(running || lines.isEmpty)
+                    LocalAlignmentMenu(title: "本机分句") { align(clip, language: $0) }
+                        .disabled(running || lines.isEmpty)
+                    Button("在线分句…") { question = true }.disabled(running || lines.isEmpty)
                 }
                 List(Array(lines.enumerated()), id: \.element.id) { i, line in
                     HStack {
@@ -520,7 +586,10 @@ struct FilmSplitSheet: View {
                 }.frame(height: 136)
                 Text("每到下一句按 M，拖动橙色分界线微调。已标 \(cuts.count) / \(max(0, lines.count - 1)) 处。")
                     .font(.callout).foregroundStyle(.secondary)
-                if !error.isEmpty { Text(error).foregroundStyle(.orange).lineLimit(2) }
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(.orange).lineLimit(2)
+                    VoiceSettingsLink(issue: deviceIssue)
+                }
                 Divider()
                 HStack {
                     Button(running ? "停止对齐" : "取消") { if running { job?.cancel() } else { work.panel = nil } }
@@ -554,11 +623,12 @@ struct FilmSplitSheet: View {
                 )
             }
     }
-    private func align(_ clip: FilmClip) {
-        guard let service = work.service else {
-            error = "请先连接 ElevenLabs，或在播放时按 M 手动标记。"
-            return
-        }
+    private func align(_ clip: FilmClip, language: String? = nil) {
+        deviceIssue = nil
+        let service: any SpeechAlignmentProvider
+        if let language { service = work.localAligner(language) }
+        else if let online = work.service { service = online }
+        else { error = "请先连接 ElevenLabs，或选择本机分句。"; return }
         guard lines.allSatisfy(work.playable) else {
             error = "对白已隐藏或移除，请重新选取。"
             return
@@ -572,10 +642,14 @@ struct FilmSplitSheet: View {
                     [clip], transcript: FilmRecording.script(lines),
                     service: service, store: work.store)
                 try Task.checkCancellation()
+                guard self.clip == clip, work.panel == .split else { throw LocalVoiceIssue.expired }
                 cuts = try FilmRecording.boundaries(lines, alignment: result, length: clip.length)
                 alignment = result
                 error = "已根据朗读稿建议分界，请试听核对。"
-            } catch is CancellationError { error = "请求已取消，已提交的操作可能计费。" } catch {
+            } catch is CancellationError {
+                error = language == nil ? "请求已取消，已提交的操作可能计费。" : "已停止本机分句。"
+            } catch {
+                deviceIssue = error as? LocalVoiceIssue
                 self.error = error.localizedDescription
             }
         }

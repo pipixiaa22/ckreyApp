@@ -299,7 +299,8 @@
                     try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
                 } catch {
                     try? Data(String(describing: error).utf8).write(to: root.appendingPathComponent("result.txt"))
-                    if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1" {
+                    if ProcessInfo.processInfo.environment["MANGA_BUBBLE_BENCH"] == "1"
+                        || ProcessInfo.processInfo.environment["MANGA_LOCAL_VOICE"] != nil {
                         print(error)
                         exit(1)
                     }

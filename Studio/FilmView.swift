@@ -36,6 +36,8 @@ struct FilmView: View {
                 case .scene: FilmSceneSheet(work: work)
                 case .music: FilmMusicSheet(work: work)
                 case .effects: FilmEffectsSheet(work: work)
+                case .record:
+                    if let cue = work.cue { FilmRecordingSheet(work: work, cue: cue, mode: work.localVoiceMode) }
                 case .roles: FilmRolesSheet(work: work)
                 case .speech: FilmSpeechStudio(work: work)
                 case .generate:
@@ -71,8 +73,14 @@ struct FilmView: View {
                     }
                     guard let work, work.studio?.showingFilm == true, work.panel == nil, work.studio?.sheet == nil,
                         event.window?.isKeyWindow == true, event.window?.sheetParent == nil,
-                        !(event.window?.firstResponder is NSTextView),
-                        event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+                        !(event.window?.firstResponder is NSTextView)
+                    else { return event }
+                    if let key = KeyChord(event), let studio = work.studio,
+                       studio.shortcuts[.recordLine] == key, studio.available(.recordLine) {
+                        if !event.isARepeat { studio.performShortcut(.recordLine) }
+                        return nil
+                    }
+                    guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
                     else { return event }
                     if event.keyCode == 49 {
                         if !event.isARepeat { work.player.toggle() }

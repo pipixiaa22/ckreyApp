@@ -52,6 +52,7 @@ enum FilmRecording {
         result.alignment = nil
         result.requestKey = nil
         result.voice = nil
+        if result.clips.count == 1 { result.systemVoice = nil }
         return result
     }
 
@@ -110,17 +111,21 @@ enum FilmRecording {
     }
 
     static func align(
-        _ clips: [FilmClip], transcript: String, service: any FilmSpeech,
+        _ clips: [FilmClip], transcript: String, service: any SpeechAlignmentProvider,
         store: AssetStore
     ) async throws -> FilmAlignment {
         let length = clips.reduce(0) { $0 + $1.length }
         guard length > 0, length * 4 + 4096 < 1_000_000_000, !transcript.isEmpty else {
             throw StudioError("请填写朗读稿，所选录音转换为 WAV 后须小于 1 GB。")
         }
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
-        defer { try? FileManager.default.removeItem(at: temp) }
+        let scratch = try VoiceScratch()
+        defer { withExtendedLifetime(scratch) {} }
+        let temp = scratch.directory.appendingPathComponent("alignment.wav")
+        try Task.checkCancellation()
         try FilmAudio.writeWAV(clips, from: store, to: temp)
+        try Task.checkCancellation()
         let result = try await service.align(temp, text: transcript)
+        try Task.checkCancellation()
         try result.validate(length: length)
         return result
     }
