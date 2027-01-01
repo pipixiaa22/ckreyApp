@@ -6,7 +6,7 @@ root=$(mktemp -d "$PWD/.build/check-package.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/Scripts" "$root/.build/Build/Products/Release" "$root/bin"
 cp Scripts/package.sh "$root/Scripts/"
-cp LICENSE README.md "$root/"
+cp LICENSE GUIDE.md "$root/"
 ditto Examples "$root/Examples"
 ditto .build/Build/Products/Release/漫格.app "$root/.build/Build/Products/Release/漫格.app"
 cd "$root"

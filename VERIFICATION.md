@@ -1,5 +1,10 @@
 # 漫格验收记录
 
+## 1.5.3 · 项目首页与本地打包复核
+
+- [项目首页](README.md)展示正式应用的墨猫图标、主要功能、下载与使用指南入口。原说明全文保存在 [GUIDE.md](GUIDE.md)，与 `v1.5.3` 的 README 逐字节相同。打包脚本从该文件生成镜像内的「使用说明.md」。
+- `Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Tests/package.sh` 和 `Scripts/package.sh --built` 通过。只读挂载后核对应用、指南、许可证和 6 个示例。应用为 1.5.3（构建 10），包含 arm64 和 x86_64，签名及镜像完整性校验通过。用 NSWorkspace 读取本机和镜像中的应用图标，512 × 512 PNG 与 [README 图标](icons/InkCat.png) 一致。未更改 GitHub 正式版标签或发布附件。
+
 ## 1.5.3 · 构建 10 · 图文导出与定时选择器
 
 - 从暂存区导出的 229 个文件独立构建 Release，逐文件核对输入。Debug、Release、只读挂载的 DMG 及独立构建均显示与 1.5.2 一致的墨猫图标。签名、镜像、说明、许可、6 个示例及扩展 0.6.0 已核对。Apple Silicon 上运行，含 arm64 和 x86_64，未在 Intel 实机测试，未做 Apple 公证。

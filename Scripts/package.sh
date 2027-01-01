@@ -48,7 +48,7 @@ ditto "Examples/三页漫画示例.sbe" "$stage/漫格/示例工程/三页漫画
 ditto "Examples/望潮岬 · 十二页漫画.sbe" "$stage/漫格/示例工程/望潮岬 · 十二页漫画.sbe"
 ditto "Examples/望潮岬 · 视频工作台.sbe" "$stage/漫格/示例工程/望潮岬 · 视频工作台.sbe"
 ditto LICENSE "$stage/漫格/LICENSE"
-ditto README.md "$stage/漫格/使用说明.md"
+ditto GUIDE.md "$stage/漫格/使用说明.md"
 hdiutil create -quiet -volname "漫格" -fs HFS+ -format UDZO -srcfolder "$stage/漫格" "$stage/漫格.dmg"
 hdiutil verify -quiet "$stage/漫格.dmg"
 codesign --verify --strict --deep "$stage/漫格/漫格.app"
