@@ -19,96 +19,24 @@ struct FilmInspector: View {
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        progress
+                    VStack(alignment: .leading, spacing: 8) {
+                        progress.studioPanel(padding: 10)
                         if work.modeHint { introduction }
-                        HStack {
-                            Text("出场顺序").font(.headline)
-                            Spacer()
-                            Button(work.ordering == nil ? "按顺序点选" : "完成排序") {
-                                if work.ordering != nil {
-                                    work.finishOrder()
-                                } else {
-                                    work.player.pause()
-                                    work.assigningRole = nil
-                                    work.ordering = []
-                                }
-                            }.disabled(work.scene.cues.isEmpty)
-                            Menu {
-                                Button("按分格建议顺序") { work.suggestOrder() }
-                                Button("确认当前顺序") { work.setOrder(work.scene.cues.map(\.id)) }
-                                Button("批量设为无声") {
-                                    work.editScene("本页无声") { scene in
-                                        for i in scene.cues.indices where scene.cues[i].pending {
-                                            scene.cues[i].silent = true
-                                        }
-                                    }
-                                }
-                                if work.ordering != nil { Button("放弃排序") { work.ordering = nil } }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                            }
-                            .menuStyle(.borderlessButton).frame(width: 26)
-                        }
-                        if let page = work.page, !page.artwork.videos.isEmpty && work.scene.stillTime == nil {
-                            Button("含视频素材 · 选取静帧…") { work.panel = .scene }.foregroundStyle(.orange)
-                        }
-                        if let first = work.plan?.notes.first(where: {
-                            $0.hasPrefix("第 \(work.shot?.number ?? 0) 页") && $0.contains("取景")
-                        }) {
-                            Button(first + " 调整取景…") { work.panel = .scene }.foregroundStyle(.orange)
-                        }
-                        let cues = work.scene.cues
-                        ReorderStack(
-                            ids: cues.map(\.id), axis: .vertical, length: FilmRow.height, spacing: 5, scroll: proxy,
-                            move: { id, index in work.moveCue(id, to: cues[index].id) }
-                        ) { index in
-                            FilmRow(work: work, cue: cues[index], index: index)
-                        }.id(work.sceneID)
-                        if !work.scene.ordered && work.scene.cues.count > 1 && work.ordering == nil {
-                            Label("请检查顺序，拖动行可调整。", systemImage: "arrow.up.arrow.down")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        HStack {
-                            Menu("添加发言") {
-                                Button("添加旁白…") {
-                                    if let text = work.studio?.prompt("旁白内容", initial: "") {
-                                        work.add(FilmCue(target: nil, text: text))
-                                    }
-                                }
-                                ForEach(work.availableCues) { line in
-                                    Button(String(line.text.prefix(24))) { work.add(line) }
-                                }
-                            }
-                            if !work.checked.isEmpty {
-                                Menu("已选 \(work.checked.count) 句") {
-                                    ForEach(work.draft.roles) { role in
-                                        Button("指定为" + role.name) { work.assign(role.id, to: work.checked) }
-                                    }
-                                    Button("新建角色…") { work.panel = .roles }
-                                    Button("为所选句生成语音…") { work.openSpeech(ids: work.checked) }
-                                        .disabled(work.voiceTaskLabel != nil)
-                                    Button("为所选句分配录音…") { work.pickAudio(.cue(nil)) }
-                                    Button("用一条长录音分句…") { work.pickAudio(.split(work.selectedLines.map(\.id))) }
-                                        .disabled(work.selectedLines.count < 2)
-                                    Button("取消选择") { work.checked = [] }
-                                }
-                            }
-                        }
+                        ordering(proxy).studioPanel(padding: 10)
                         if let cue = work.cue {
-                            Divider()
-                            detail(cue).id("detail-" + cue.id.uuidString)
+                            detail(cue).studioPanel(padding: 10)
+                                .id("detail-" + cue.id.uuidString)
                                 .studioReveal(on: cue.id, y: 4, from: 0.65)
                         }
-                    }.padding(13)
+                    }.padding(10)
                 }
+                .studioScrollFade()
                 .onChange(of: work.cueID) { _, id in
                     if let id {
                         withAnimation(reduced ? nil : StudioMotion.change) { proxy.scrollTo(id) }
                     }
                 }
             }
-            Divider()
             HStack {
                 Menu("配音文件") {
                     Button("为所选句导入…") { work.pickAudio(.cue(work.cueID)) }.disabled(work.cueID == nil)
@@ -130,7 +58,9 @@ struct FilmInspector: View {
                 }
                 Button { work.openSpeech() } label: { Label("文本转语音", systemImage: "waveform") }.studioButtons(.borderedProminent)
                     .disabled(work.voiceTaskLabel != nil)
-            }.padding(12)
+            }
+            .padding(12).frame(maxWidth: .infinity)
+            .background(.regularMaterial)
         }
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(hovered ? Color.accentColor : .clear, lineWidth: 2))
         .dropDestination(for: URL.self) { urls, _ in
@@ -138,6 +68,84 @@ struct FilmInspector: View {
             return true
         } isTargeted: {
             hovered = $0
+        }
+    }
+
+    private func ordering(_ proxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("出场顺序").font(.headline)
+                Spacer()
+                Button(work.ordering == nil ? "按顺序点选" : "完成排序") {
+                    if work.ordering != nil {
+                        work.finishOrder()
+                    } else {
+                        work.player.pause()
+                        work.assigningRole = nil
+                        work.ordering = []
+                    }
+                }.disabled(work.scene.cues.isEmpty)
+                Menu {
+                    Button("按分格建议顺序") { work.suggestOrder() }
+                    Button("确认当前顺序") { work.setOrder(work.scene.cues.map(\.id)) }
+                    Button("批量设为无声") {
+                        work.editScene("本页无声") { scene in
+                            for i in scene.cues.indices where scene.cues[i].pending {
+                                scene.cues[i].silent = true
+                            }
+                        }
+                    }
+                    if work.ordering != nil { Button("放弃排序") { work.ordering = nil } }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton).frame(width: 26)
+            }
+            if let page = work.page, !page.artwork.videos.isEmpty && work.scene.stillTime == nil {
+                Button("含视频素材 · 选取静帧…") { work.panel = .scene }.foregroundStyle(.orange)
+            }
+            if let first = work.plan?.notes.first(where: {
+                $0.hasPrefix("第 \(work.shot?.number ?? 0) 页") && $0.contains("取景")
+            }) {
+                Button(first + " 调整取景…") { work.panel = .scene }.foregroundStyle(.orange)
+            }
+            let cues = work.scene.cues
+            ReorderStack(
+                ids: cues.map(\.id), axis: .vertical, length: FilmRow.height, spacing: 5, scroll: proxy,
+                move: { id, index in work.moveCue(id, to: cues[index].id) }
+            ) { index in
+                FilmRow(work: work, cue: cues[index], index: index)
+            }.id(work.sceneID)
+            if !work.scene.ordered && work.scene.cues.count > 1 && work.ordering == nil {
+                Label("请检查顺序，拖动行可调整。", systemImage: "arrow.up.arrow.down")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Menu("添加发言") {
+                    Button("添加旁白…") {
+                        if let text = work.studio?.prompt("旁白内容", initial: "") {
+                            work.add(FilmCue(target: nil, text: text))
+                        }
+                    }
+                    ForEach(work.availableCues) { line in
+                        Button(String(line.text.prefix(24))) { work.add(line) }
+                    }
+                }
+                if !work.checked.isEmpty {
+                    Menu("已选 \(work.checked.count) 句") {
+                        ForEach(work.draft.roles) { role in
+                            Button("指定为" + role.name) { work.assign(role.id, to: work.checked) }
+                        }
+                        Button("新建角色…") { work.panel = .roles }
+                        Button("为所选句生成语音…") { work.openSpeech(ids: work.checked) }
+                            .disabled(work.voiceTaskLabel != nil)
+                        Button("为所选句分配录音…") { work.pickAudio(.cue(nil)) }
+                        Button("用一条长录音分句…") { work.pickAudio(.split(work.selectedLines.map(\.id))) }
+                            .disabled(work.selectedLines.count < 2)
+                        Button("取消选择") { work.checked = [] }
+                    }
+                }
+            }
         }
     }
 

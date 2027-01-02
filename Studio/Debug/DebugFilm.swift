@@ -184,6 +184,24 @@
                 return
             }
             try await capture("film-stage")
+            // Read only the preview area, excluding the button and inspector.
+            // Switching editor numbers must not modify the movie or its clock.
+            func stagePixels(_ name: String) throws -> Data {
+                let image = try Raster.load(root.appendingPathComponent(name + ".png"))
+                let scale = CGFloat(image.width) / window.frame.width
+                let area = CGRect(x: 300, y: 160, width: 280, height: 420)
+                    .applying(.init(scaleX: scale, y: scale))
+                guard let stage = image.cropping(to: area) else { throw StudioError("缺少视频画幅") }
+                return try stage.encoded()
+            }
+            let numbers = CGPoint(x: 44, y: window.frame.height - 126)
+            let playhead = work.player.head
+            try await pointer(window, from: numbers)
+            try await capture("film-hidden-numbers")
+            try require(try stagePixels("film-stage") != stagePixels("film-hidden-numbers"), "显示编号开关")
+            try await pointer(window, from: numbers)
+            try require(studio.publication == original && !studio.dirty && work.player.head == playhead,
+                "编号开关影响漫画或播放位置")
             try await pointer(window, from: CGPoint(x: 365, y: 82))
             try require(work.sceneID == work.draft.scenes[2].id, "点击镜头卡片")
             try await checkCueHover(work, in: root)
@@ -251,7 +269,14 @@
                 try await wait { window.attachedSheet == nil }
             }
             work.playPage()
-            try await Task.sleep(for: .milliseconds(600))
+            try await wait { work.player.playing }
+            let start = work.player.head
+            work.showTimeline = false
+            try await Task.sleep(for: .milliseconds(320))
+            let folded = work.player.head
+            work.showTimeline = true
+            try await Task.sleep(for: .milliseconds(320))
+            try require(work.player.playing && folded > start && work.player.head > folded, "收放时间线时播放中断")
             try require(work.player.error == nil && work.player.head > (work.shot?.start ?? 0), "播放时钟未前进")
             work.player.pause()
             try require(await studio.save(), "保存 v4")
@@ -422,7 +447,7 @@
             guard idle != over, idle == out, work.cueID == before else { throw StudioError("对白悬停或移出状态异常") }
         }
 
-        private static func pointer(_ window: NSWindow, from: CGPoint, to: CGPoint? = nil, clicks: Int = 1)
+        static func pointer(_ window: NSWindow, from: CGPoint, to: CGPoint? = nil, clicks: Int = 1)
             async throws
         {
             let steps = to == nil ? 1 : 12
@@ -438,7 +463,7 @@
                         windowNumber: window.windowNumber, context: nil, eventNumber: 31,
                         clickCount: i / (steps + 1) + 1, pressure: 1
                     )
-                else { throw StudioError("无法创建剪辑台鼠标事件") }
+                else { throw StudioError("无法创建窗口鼠标事件") }
                 NSApp.postEvent(event, atStart: false)
             }
             try await Task.sleep(for: .milliseconds(300))

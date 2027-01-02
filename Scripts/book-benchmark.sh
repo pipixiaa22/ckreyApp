@@ -15,7 +15,7 @@ mkdir -p "$dir"
 
 # A pristine 1.3 checkout has no benchmark entry. Instrument a private copy,
 # keeping its original synchronous save and in-memory batch export calls.
-if [[ ! -f "$source_dir/Studio/DebugBookBenchmark.swift" ]]; then
+if [[ ! -f "$source_dir/Studio/Debug/DebugBookBenchmark.swift" && ! -f "$source_dir/Studio/DebugBookBenchmark.swift" ]]; then
   grep -q '^MARKETING_VERSION = 1.3$' "$source_dir/Studio.xcconfig" || {
     echo 'The comparison source must be 1.3 or include DebugBookBenchmark.swift.' >&2
     exit 2
@@ -24,9 +24,9 @@ if [[ ! -f "$source_dir/Studio/DebugBookBenchmark.swift" ]]; then
   cp -R "$source_dir"/{Studio,MangaStudio.xcodeproj,Studio.xcconfig,ArchiveBridge.h,Info.plist} "$work/"
   cp -R fonts icons LICENSE DouyinImport "$work/"
   sed -e 's/guard await studio.save()/guard studio.save()/' -e 's/, provider: studio.provider//' \
-    Studio/DebugBookBenchmark.swift > "$work/Studio/DebugBookBenchmark.swift"
+    Studio/Debug/DebugBookBenchmark.swift > "$work/Studio/DebugBookBenchmark.swift"
   awk '/if let scenario = ProcessInfo.processInfo.environment\["MANGA_BOOK_BENCH"\]/ {p=1}
-       p {print} p && /^                    }$/ {exit}' Studio/DebugTour.swift > "$work/entry"
+       p {print} p && /^                    }$/ {exit}' Studio/Debug/DebugTour.swift > "$work/entry"
   grep -q 'try await bookBenchmark' "$work/entry"
   awk -v block="$work/entry" '/if ProcessInfo.processInfo.environment\["MANGA_STUDIO_NAV_CHECK"\]/ {
         while ((getline line < block) > 0) print line

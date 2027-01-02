@@ -25,12 +25,66 @@
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                     characters: value, charactersIgnoringModifiers: value, isARepeat: false, keyCode: code)!
             }
+            // Settle the window, selection and inspector before measuring a
+            // layer-only insertion. Initial display can change backing scale.
+            if let existing = studio.doc.layers.first(where: { $0.kind == .bubble }) {
+                studio.select(.layer(existing.id))
+            }
+            canvas.fit()
+            try await capture("before-insert")
+            try await Task.sleep(for: .milliseconds(200))
+            window.displayIfNeeded()
+            CATransaction.flush()
+            let builds = canvas.backgroundBuilds
+            let draws = canvas.artworkDraws
             studio.addBubble("thought")
+            canvas.sync()
+            let revision = studio.revision
+            let animated = !canvas.reducedMotion
+            try require((canvas.entrance != nil) == animated, "新建气泡弹入与减少动态效果")
+            for _ in 0..<20 {
+                window.displayIfNeeded()
+                CATransaction.flush()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            print("新建气泡 · 动画结束", canvas.entrance == nil, "额外修订", studio.revision - revision,
+                "绘制", canvas.artworkDraws - draws, "背景重建", canvas.backgroundBuilds - builds)
+            // Count the insertion and the final handoff together, including
+            // any pending AppKit invalidation from the selection change.
+            try require(canvas.entrance == nil && studio.revision == revision && canvas.artworkDraws - draws <= 2
+                && canvas.backgroundBuilds == builds,
+                "弹入结束应交还画布且不逐帧重绘")
             studio.editBubble { $0.setText("这是我的心声。") }
             canvas.fit()
             canvas.focus()
             try await capture("thought")
             let before = studio.doc
+            guard let placement = canvas.overlays?.palette, let item = studio.current else {
+                throw StudioError("缺少单选工具条")
+            }
+            try require(!placement.frame.intersects(canvas.screen(item.bounds)), "遮住选区")
+            let copy = placement.frame.center - CGPoint(x: 14.5, y: 0)
+            try await pointer(window, from: canvas.convert(copy, to: nil))
+            try require(studio.doc.layers.count == before.layers.count + 1, "浮动工具条复制")
+            studio.undo()
+            try require(studio.doc == before && canvas.entrance == nil, "复制撤销不能触发新建动画")
+            let handle = canvas.handles(item)[0]
+            canvas.mouseMoved(with: mouse(.mouseMoved, handle))
+            try require(canvas.hoverControl == .corner(0), "角点悬停")
+            canvas.mouseExited(with: mouse(.mouseMoved, .zero))
+            try require(canvas.hoverControl == nil, "角点悬停清理")
+            canvas.setZoom(20 / item.localRect.size.short)
+            let tiny = canvas.handles(item)
+            try require(canvas.control(tiny[0]) == nil, "极小选区隐藏角点仍有热区")
+            guard case .resize(_, 4) = canvas.control(tiny[4]) else { throw StudioError("小选区缺少右下手柄") }
+            canvas.setZoom(6 / item.localRect.size.long)
+            let textPoint = canvas.convert(canvas.screen(item.bounds.center), to: nil)
+            try await pointer(window, from: textPoint, clicks: 2)
+            try require(canvas.textLayer == item.id && canvas.overlays?.palette == nil, "极小气泡双击输入")
+            canvas.finishText()
+            studio.tab(.object)
+            canvas.fit()
+            try await Task.sleep(for: .milliseconds(300))
             try await checkInspectorMotion(window, studio, capture: capture)
             try require(studio.doc == before, "收放样式或切换属性不应更改画稿")
             let e = studio.current!
@@ -41,6 +95,7 @@
             let point = center + v.applying(CGAffineTransform(rotationAngle: 0.48))
             canvas.mouseDown(with: mouse(.leftMouseDown, corner, .shift))
             canvas.mouseDragged(with: mouse(.leftMouseDragged, point, .shift))
+            try require(canvas.overlays?.palette == nil, "旋转时应隐藏工具条")
             try require(studio.current?.pose.rotation == 30 && studio.previewingInteraction, "角点吸附旋转")
             try await capture("rotation")
             canvas.cancelOperation(nil)
@@ -67,6 +122,7 @@
             try require(canvas.shift != .zero && !canvas.holdingSpace && studio.doc == before, "空格抓手")
             canvas.fit()
             canvas.startText(0)
+            try require(canvas.overlays?.palette == nil, "输入文字时应隐藏工具条")
             guard let editor = canvas.textView else { throw StudioError("缺少文字编辑器") }
             editor.setSelectedRange(NSRange(location: 0, length: 2))
             _ = editor.performKeyEquivalent(with: key(11, "b", .command))
@@ -85,8 +141,17 @@
             studio.undo()
             studio.select(.layer(e.id))
             studio.tab(.object)
-            window.setContentSize(CGSize(width: 1010, height: 672))
+            window.setContentSize(CGSize(width: 980, height: 640))
             try await capture("compact")
+            try require(canvas.artwork.maxY <= canvas.bounds.height - CanvasOverlays.clearance + 0.01,
+                "适应窗口时应避开缩放控件")
+            let pageOrder = studio.publication.pages.map(\.id)
+            let first = CGPoint(x: canvas.convert(.zero, to: nil).x + 163, y: 55)
+            try await pointer(window, from: first, to: first + CGPoint(x: 102, y: 0))
+            try require(studio.publication.pages[1].id == pageOrder[0] && studio.currentPage.id == pageOrder[0],
+                "页条拖动排序及选中页")
+            studio.undo()
+            try require(studio.publication.pages.map(\.id) == pageOrder, "页条排序一次撤销")
             window.setContentSize(CGSize(width: 1240, height: 800))
             testPlan = ExportPlan(scope: .specified, orderedIDs: [7, 1, 4, 6, 9].map { studio.publication.pages[$0].id },
                                   revision: studio.revision)

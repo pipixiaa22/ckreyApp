@@ -53,7 +53,7 @@ extension StudioCanvas {
         return point.x >= a.x && point.x <= b.x && abs(u.x * v.y - u.y * v.x) < 6 * u.length ? .middle : nil
     }
     func control(_ point: CGPoint) -> Drag? {
-        guard studio.canEditOne, let e = studio.current, e.pose.visible else { return nil }
+        guard textLayer == nil, studio.canEditOne, let e = studio.current, e.pose.visible else { return nil }
         let id = e.id
         if e.kind == .bubble && e.bubble.tailVisible {
             for (i, tip) in e.bubble.tips.prefix(e.bubble.tail_count).enumerated()
@@ -71,13 +71,16 @@ extension StudioCanvas {
             return (screen(e.lines.focus.applying(e.pose.transform)) - point).length < 14 ? .focus(id) : nil
         }
         let corners = handles(e)
-        if let i = corners.firstIndex(where: { ($0 - point).length <= 8 }) { return .resize(id, i) }
-        if studio.primaryID == id, textLayer == nil, !e.localRect.contains(world(point).applying(e.pose.transform.inverted())),
-            [0, 2, 4, 6].contains(where: { (corners[$0] - point).length <= 18 }) { return .turn(id) }
+        let visible = ResizeHandles(corners).visible
+        if let i = visible.first(where: { (corners[$0] - point).length <= 8 }) { return .resize(id, i) }
+        if studio.primaryID == id, !e.localRect.contains(world(point).applying(e.pose.transform.inverted())),
+            visible.contains(where: { $0.isMultiple(of: 2) && (corners[$0] - point).length <= 18 }) { return .turn(id) }
         return nil
     }
     override func mouseMoved(with event: NSEvent) {
         let point = location(event)
+        var highlighted: Drag?
+        defer { showControl(highlighted) }
         if studio.samplingWhite {
             hoverLayer = nil
             hoverHandle = nil
@@ -90,9 +93,8 @@ extension StudioCanvas {
         defer { hoverLayer = candidate }
         if studio.tool == .move || holdingSpace {
             NSCursor.openHand.set()
-        } else if h != nil {
-            NSCursor.resizeUpDown.set()
         } else if let ctrl = control(point) {
+            highlighted = ctrl
             switch ctrl {
             case .turn: Self.turnCursor.set()
             case .resize(_, let i):
@@ -105,6 +107,8 @@ extension StudioCanvas {
                 }
             default: NSCursor.crosshair.set()
             }
+        } else if h != nil {
+            NSCursor.resizeUpDown.set()
         } else if let seam = seam(at: point) {
             (seam.vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
         } else {
@@ -116,11 +120,14 @@ extension StudioCanvas {
         }
     }
     override func mouseExited(with event: NSEvent) {
+        showControl(nil)
         hoverHandle = nil
         hoverLayer = nil
         NSCursor.arrow.set()
     }
     override func mouseDown(with event: NSEvent) {
+        finishEntrance()
+        showControl(nil)
         finishViewport()
         if studio.scrollingPanel { studio.endGroup() }
         guard studio.busy == nil else { return }
@@ -142,7 +149,10 @@ extension StudioCanvas {
             NSCursor.closedHand.set()
             return
         }
-        let handle = control(down)
+        // At low zoom the one remaining handle can span the whole label.
+        // A double click inside the bubble should still open the text editor.
+        let editText = event.clickCount >= 2 && studio.current?.kind == .bubble && hit(p) == studio.selection
+        let handle = editText ? nil : control(down)
         if case .turn = handle {
             drag = handle
             studio.beginGroup("旋转图层")
@@ -155,7 +165,7 @@ extension StudioCanvas {
             if case .curve = ctrl { studio.beginGroup("调整尾巴曲线") } else { studio.beginGroup("调整图层") }
             return
         }
-        if let h = splitHit(down) {
+        if !editText, let h = splitHit(down) {
             studio.beginGroup("调整双格分隔线")
             drag = .split(h)
             redrawGuides()

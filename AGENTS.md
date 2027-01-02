@@ -10,10 +10,11 @@
 
 ## 工程约定
 
+- 新增 Swift 文件按[源码目录](GUIDE.md#源码目录)放入对应功能目录。Xcode 自动收录 `Studio/` 下的源码。命令行测试和视频基准通过 `Scripts/studio-sources.sh` 递归收集源码，仅排除应用入口 `Studio/App/App.swift`。
 - 使用 Swift、SwiftUI 和 AppKit，最低支持 macOS 15。打开 `MangaStudio.xcodeproj`，选择 MangaStudio 和 My Mac。版本与应用标识见 `Studio.xcconfig`。
 - 主编辑器保持单窗口布局，属性检查器位于侧栏。保留系统深浅色、减少动态效果和键盘输入行为。编辑文字时避免工具快捷键干扰输入法。
-- 图层、文字、颜色、透明度等内容变更接入 `Studio/Studio.swift` 现有撤销与重做逻辑。连续拖动合并为一次操作。避免把无关业务继续堆入画布视图。
-- 工程与素材类型见 `Studio/Document.swift`，页面集合见 `Studio/Publication.swift`。修改存储结构时检查旧稿读写、历史恢复和独立工程导出。
+- 图层、文字、颜色、透明度等内容变更接入 `Studio/Editor/Studio.swift` 现有撤销与重做逻辑。连续拖动合并为一次操作。避免把无关业务继续堆入画布视图。
+- 工程与素材类型见 `Studio/Documents/Document.swift`，页面集合见 `Studio/Documents/Publication.swift`。修改存储结构时检查旧稿读写、历史恢复和独立工程导出。
 - 画布、缩略图和成品共用渲染逻辑。以原始画布尺寸和用户指定的输出参数渲染，避免窗口缩放或编辑手柄影响成品。
 - 保持冷启动低于 2 秒的原有目标。避免在首帧同步执行耗时的字体枚举或素材处理。保持单窗口启动和项目库写入安全。
 - 字体、图标、许可证、浏览器扩展和示例随本工程维护。避免引入指向旧工程目录的硬编码路径或符号链接。

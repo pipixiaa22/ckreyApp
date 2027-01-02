@@ -324,10 +324,10 @@ struct ExportSheet: View {
                                 .font(.system(size: 16)).foregroundStyle(chosen ? Color.accentColor : .secondary)
                         }
                         .padding(9).frame(maxWidth: .infinity)
-                        .background(chosen ? Color.accentColor.opacity(0.14) : .secondary.opacity(0.07),
+                        .background(chosen ? Color.primary.opacity(0.07) : .secondary.opacity(0.04),
                             in: RoundedRectangle(cornerRadius: 9))
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(
-                            chosen ? Color.accentColor : .secondary.opacity(0.22), lineWidth: 1))
+                            chosen ? Color.primary.opacity(0.32) : .secondary.opacity(0.22), lineWidth: 1))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle(hover: .tile(9)))
@@ -550,7 +550,7 @@ struct ExportSheet: View {
                                         Text(FrameDesign.names[i]).frame(maxWidth: .infinity).padding(.vertical, 7)
                                             .background(
                                                 i == design.style
-                                                    ? Color.accentColor.opacity(0.18) : .secondary.opacity(0.09),
+                                                    ? Color.primary.opacity(0.15) : .secondary.opacity(0.09),
                                                 in: RoundedRectangle(cornerRadius: 6))
                                     }.buttonStyle(PressStyle(hover: .tile(6)))
                                         .studioAnimation(value: i == design.style)
@@ -586,7 +586,7 @@ struct ExportSheet: View {
                                 destinationFields
                             }
                         }.padding(5).studioAnimation(StudioMotion.change, value: visibleOptions)
-                    }
+                    }.studioScrollFade()
                 }.frame(width: 324)
             }.disabled(progress != nil || checking)
             if !error.isEmpty || !previewError.isEmpty {
@@ -624,6 +624,7 @@ struct ExportSheet: View {
                         actionTitle,
                         action: checkAndSave
                     )
+                    .studioButtons(.borderedProminent)
                     .disabled(invalid).keyboardShortcut(.defaultAction)
                 }
             }.studioAnimation(value: progress == nil)

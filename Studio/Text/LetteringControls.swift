@@ -144,10 +144,9 @@ struct FitControls: View {
         if let options = b.layoutOptions {
             let result = Lettering.composed(b, lobe: studio.selectedLobe)
             SectionBox("方向与换行") {
-                Picker("方向", selection: option(\.direction, .horizontal)) {
-                    Text("横排").tag(WritingDirection.horizontal)
-                    Text("竖排").tag(WritingDirection.verticalRL)
-                }.pickerStyle(.segmented)
+                StudioTabs(title: "方向", options: WritingDirection.allCases,
+                    selection: option(\.direction, .horizontal), showsTitle: true
+                ) { $0 == .horizontal ? "横排" : "竖排" }
                 Toggle("中文标点避头尾", isOn: option(\.punctuation, true))
                 Toggle("均衡行长", isOn: option(\.balanced, true))
                 if result.relaxedBreak {

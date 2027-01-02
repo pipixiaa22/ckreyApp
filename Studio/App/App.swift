@@ -176,6 +176,7 @@ struct StudioRoot: View {
     @AppStorage("studio-appearance") private var appearance = "system"
     @Environment(\.studioReduceMotion) private var reduced
     @State private var showNavigationProgress = false
+    @State private var compactToolbar = false
     var body: some View {
         ZStack {
             ZStack {
@@ -194,18 +195,17 @@ struct StudioRoot: View {
                     }
                 }
             }
-            .onChange(of: studio.editing) { _, _ in
+            .onChange(of: studio.editing) { _, editing in
                 // Cross-fade the last presented frame, not a live editor bound
                 // to the freshly cleared document on the way back to the library.
-                guard !reduced, let layer = delegate.connectedWindow?.contentView?.layer else { return }
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.21
-                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                layer.add(fade, forKey: "project-navigation")
+                if !editing { fadeWorkspace() }
+            }
+            .onChange(of: studio.showingFilm) { _, _ in
+                if studio.editing { fadeWorkspace() }
             }
             .navigationTitle("")
-            .toolbar { StudioToolbar(studio: studio) }
+            .onGeometryChange(for: Bool.self) { $0.size.width < 1120 } action: { compactToolbar = $0 }
+            .toolbar { StudioToolbar(studio: studio, compact: compactToolbar) }
             .disabled(studio.busy != nil && studio.navigation == nil)
             .allowsHitTesting(studio.busy == nil)
             CatalogWriteShield(studio: studio)
@@ -311,6 +311,14 @@ struct StudioRoot: View {
         } message: {
             Text(studio.warning ?? "")
         }
+    }
+    private func fadeWorkspace() {
+        guard !reduced, let layer = delegate.connectedWindow?.contentView?.layer else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.21
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: "project-navigation")
     }
 }
 

@@ -113,6 +113,37 @@
                 throw StudioError("悬停不应应用气泡样式或切换属性")
             }
 
+            // Exercise the actual label hit target and more than one edit per drag.
+            @MainActor func scrub(_ name: String, y: CGFloat, dx: CGFloat, flags: NSEvent.ModifierFlags = [],
+                changed: () -> Bool) async throws
+            {
+                let baseline = studio.doc
+                try await Task.sleep(for: .milliseconds(380))
+                for i in 0...5 {
+                    let point = CGPoint(x: anchor.x + 42 + dx * CGFloat(min(i, 4)) / 4, y: anchor.y - y)
+                    let type: NSEvent.EventType = i == 0 ? .leftMouseDown : i == 5 ? .leftMouseUp : .leftMouseDragged
+                    let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: eventNumber, clickCount: 1, pressure: 1)!
+                    NSApp.postEvent(event, atStart: false)
+                    try await Task.sleep(for: .milliseconds(32))
+                }
+                try await expect("拖动" + name) { !studio.inGesture && changed() && studio.undoName == "调整参数" }
+                studio.undo()
+                guard studio.doc == baseline else { throw StudioError(name + "未合并为一次撤销") }
+            }
+            try await scrub("不透明度", y: 653, dx: -16) { studio.current?.pose.opacity == 0.96 }
+            studio.tab(.type)
+            let sizeBefore = studio.current?.bubble.font_pt ?? 0
+            try await scrub("字号", y: 294, dx: 16, flags: .shift) { studio.current?.bubble.font_pt == sizeBefore + 20 }
+            studio.select(.base)
+            studio.tab(.photo)
+            try await scrub("曝光", y: 229, dx: 40, flags: .option) { studio.adjusted?.exposure == 2 }
+            studio.select(.layer(id))
+            studio.tab(.object)
+            try await Task.sleep(for: .milliseconds(350))
+            print("✓ 标题拖动不透明度、字号、曝光，含 Shift / Option 速度和单次撤销")
+
             let tabs: [InspectorTab] = [.object, .type, .effects, .layers]
             for i in [1, 2, 3, 0, 2, 1, 3] {
                 click(19 + 269 * (CGFloat(i) + 0.5) / 4, -21)
@@ -148,6 +179,12 @@
             studio.tab(.layers)
             try await capture("many-layers")
             try await measure("500 个气泡", top: .layer(studio.doc.layers[499].id), second: .layer(studio.doc.layers[498].id))
+            let stacked = studio.doc
+            let row = anchor + CGPoint(x: 100, y: -97)
+            try await pointer(window, from: row, to: row + CGPoint(x: 0, y: -37))
+            try await expect("图层拖动排序") { studio.doc.layers[498].id == stacked.layers[499].id }
+            studio.undo()
+            guard studio.doc == stacked else { throw StudioError("拖动图层排序未合并为一次撤销") }
         }
     }
 #endif

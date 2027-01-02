@@ -4,22 +4,48 @@ import SwiftUI
 struct EditorView: View {
     let studio: Studio
     @AppStorage("compact-tools") var compact = true
+    @State private var overlays = CanvasOverlays()
+    @State private var arrival: UUID?
+    @State private var pageOffset: CGFloat = 0
+
+    private struct PagePosition: Equatable {
+        let project: String?
+        let page: UUID
+        let index: Int
+    }
+
     var body: some View {
         let hasVideo = !studio.doc.videos.isEmpty
+        let position = PagePosition(project: studio.project?.id, page: studio.currentPage.id, index: studio.pageIndex)
         VStack(spacing: 0) {
             EditorNotices(studio: studio)
             if let film = studio.filmSession { FilmJobBar(work: film, delivery: film.delivery) }
             HStack(spacing: 0) {
                 ToolRail(studio: studio, compact: $compact)
-                    .studioReveal(on: compact, x: -6, from: 0.6)
+                    // Reserve the final width once. Only the rail animates,
+                    // avoiding a new canvas fit and bitmap on every frame.
+                    .frame(width: compact ? 56 : 112, alignment: .leading)
+                    .studioEntrance(x: -10, delay: 0.03)
+                    .zIndex(1)
                 Divider()
                 VStack(spacing: 0) {
                     ContextBar(studio: studio)
                         .studioReveal(on: studio.selection, y: -3, from: 0.65)
                     Divider()
                     ZStack {
-                        CanvasHost(studio: studio).clipped()
-                            .studioReveal(on: studio.currentPage.id, from: 0.55)
+                        CanvasHost(studio: studio, overlays: overlays)
+                            .overlay { SelectionPalette(studio: studio, overlays: overlays) }
+                            .studioReveal(on: arrival, x: pageOffset, from: 0.65)
+                            .clipped()
+                            .onChange(of: position) { old, new in
+                                guard old.page != new.page else { return }
+                                pageOffset = old.project == new.project && old.index != new.index
+                                    ? (new.index > old.index ? 14 : -14) : 0
+                                arrival = new.page
+                            }
+                            .overlay(alignment: .bottom) {
+                                if !studio.doc.isEmpty { ZoomBar(studio: studio, overlays: overlays) }
+                            }
                         if studio.loadingPage && studio.loadingPreview == nil {
                             ProgressView("正在读取第 \(studio.pageIndex + 1) 页…")
                                 .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -34,9 +60,7 @@ struct EditorView: View {
                         } else if studio.doc.isEmpty {
                             EmptyEditor(studio: studio)
                         }
-                    }
-                    Divider()
-                    ZoomBar(studio: studio)
+                    }.studioEntrance(scale: 0.975)
                     if studio.publication.multi {
                         Divider()
                         PageStrip(studio: studio)
@@ -63,6 +87,7 @@ struct EditorView: View {
                 .studioAnimation(StudioMotion.change, value: studio.showInspector)
                 .allowsHitTesting(studio.showInspector)
                 .frame(width: studio.showInspector ? 306 : 0, alignment: .trailing)
+                .studioEntrance(x: 10, delay: 0.06)
             }
             if hasVideo {
                 Divider()
@@ -178,6 +203,8 @@ struct ToolRail: View {
         }
         .frame(width: compact ? 56 : 112)
         .background(.bar)
+        .clipped()
+        .studioAnimation(StudioMotion.smooth, value: compact)
     }
     private var layoutMenu: some View {
         let modes: [(ShortcutAction, String, String)] = [
@@ -226,12 +253,11 @@ private struct ToolLabel: View {
         HStack(spacing: 6) {
             Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24)
                 .symbolEffect(.bounce, options: .speed(1.8), value: activations)
-            if !compact {
-                Text(title).font(.callout).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-        }.padding(.horizontal, compact ? 0 : 7)
-            .frame(width: compact ? 38 : 98, height: 32)
+            Text(title).font(.callout).lineLimit(1).fixedSize()
+                .opacity(compact ? 0 : 1)
+        }.padding(.leading, 7)
+            .frame(width: compact ? 38 : 94, height: 32, alignment: .leading)
+            .clipped()
             .contentShape(Rectangle())
     }
 }
@@ -262,7 +288,7 @@ struct ToolButton: View {
                 .studioAnimation(value: hover)
                 .studioAnimation(value: chosen && track == nil)
                 .contentShape(Rectangle())
-        }.buttonStyle(PressStyle(scale: compact ? 0.86 : 0.93, hover: .tile(8)))
+        }.buttonStyle(PressStyle(scale: compact ? 0.90 : 0.96, hover: .tile(8)))
             .onHover { hover = $0 }.accessibilityLabel(title)
             .accessibilityAddTraits(chosen ? .isSelected : [])
     }
@@ -340,23 +366,13 @@ struct ContextBar: View {
                             Image(systemName: "arrow.up.and.down.righttriangle.up.righttriangle.down")
                         }.help("垂直翻转")
                     }
-                    Button {
-                        studio.raise(1)
-                    } label: {
-                        Image(systemName: "square.2.layers.3d.top.filled")
-                    }.help("上移一层")
-                    Button {
-                        studio.raise(-1)
-                    } label: {
-                        Image(systemName: "square.2.layers.3d.bottom.filled")
-                    }.help("下移一层")
-                    Button {
-                        studio.duplicate()
-                    } label: {
-                        Image(systemName: "plus.square.on.square")
-                    }.help(studio.shortcuts.help(.duplicate))
-                    Button(role: .destructive, action: studio.deleteSelection) { Image(systemName: "trash") }.help(
-                        "删除图层")
+                    Menu("图层") {
+                        Button("上移一层") { studio.raise(1) }
+                        Button("下移一层") { studio.raise(-1) }
+                        Button("复制图层") { studio.duplicate() }
+                        Divider()
+                        Button("删除图层", role: .destructive, action: studio.deleteSelection)
+                    }.fixedSize().studioHover()
                 } else if let e = studio.current, e.kind == .media {
                     Button {
                         studio.flip(true)
@@ -392,15 +408,25 @@ private struct ZoomPercentage: View {
 
 struct ZoomBar: View {
     let studio: Studio
+    let overlays: CanvasOverlays
+    @Environment(\.studioReduceMotion) private var reduced
+
     var body: some View {
+        let size = studio.doc.rect.size
         HStack(spacing: 12) {
-            if !studio.doc.isEmpty {
-                let size = studio.doc.rect.size
+            HStack(spacing: 7) {
                 Text(verbatim: "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))").monospacedDigit()
-                Spacer()
-                Label(studio.status, systemImage: studio.dirty ? "circle.dotted" : "checkmark.circle").lineLimit(1)
+                    .fixedSize()
+                Circle().fill(.secondary).frame(width: 3, height: 3)
+                Image(systemName: studio.dirty ? "circle.dotted" : "checkmark.circle")
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace.offUp))
+                    .studioAnimation(value: studio.dirty)
+                Text(studio.status).lineLimit(1).truncationMode(.middle)
                     .contentTransition(.opacity).studioAnimation(value: studio.status)
-                Spacer()
+            }
+            .canvasCapsule().allowsHitTesting(false)
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
                 Button {
                     studio.canvas?.zoom(by: 0.8)
                 } label: {
@@ -415,19 +441,19 @@ struct ZoomBar: View {
                     }
                 } label: {
                     ZoomPercentage(zoom: studio.zoomReadout)
-                }.fixedSize().studioHover()
+                }.menuStyle(.borderlessButton).fixedSize().studioHover()
                 Button {
                     studio.canvas?.zoom(by: 1.25)
                 } label: {
                     Image(systemName: "plus")
                 }.help(studio.shortcuts.help(.zoomIn))
                 Button(action: studio.fit) { Image(systemName: "arrow.up.left.and.down.right.magnifyingglass") }.help(studio.shortcuts.help(.fit))
-            } else {
-                Spacer()
-                Text("支持从访达拖放")
-                Spacer()
-            }
-        }.font(.caption).foregroundStyle(.secondary).studioButtons(.borderless).padding(.horizontal, 15).frame(height: 34)
+            }.fixedSize().canvasCapsule()
+        }
+        .font(.caption).studioButtons(.borderless)
+        .padding(.horizontal, 14).padding(.bottom, CanvasOverlays.bottom)
+        .opacity(overlays.hideZoom ? 0 : 1).allowsHitTesting(!overlays.hideZoom)
+        .accessibilityHidden(overlays.hideZoom)
     }
 }
 

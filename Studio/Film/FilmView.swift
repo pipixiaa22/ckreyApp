@@ -20,13 +20,18 @@ struct FilmView: View {
                     FilmPageRail(work: work, studio: studio)
                 }
             }
-            Divider()
-            FilmTransport(work: work, player: work.player)
-            if work.showTimeline {
-                FilmTimeline(work: work, player: work.player)
+            VStack(spacing: 0) {
+                Divider()
+                FilmTransport(work: work, player: work.player)
+                if work.showTimeline {
+                    FilmTimeline(work: work, player: work.player)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .studioEntrance(y: 14, delay: 0.03)
             FilmJobBar(work: work, delivery: work.delivery)
         }
+        .studioAnimation(StudioMotion.smooth, value: work.showTimeline)
         .studioButtons(.automatic)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $work.panel, onDismiss: { work.player.stopAudition() }) { panel in
@@ -246,7 +251,12 @@ struct FilmStage: View {
                         {
                             Image(decorative: image, scale: 1)
                                 .resizable().frame(width: size.width, height: size.height)
-                                .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .strokeBorder(.white.opacity(0.09), lineWidth: 1)
+                                        .allowsHitTesting(false)
+                                }
+                                .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
                         } else {
                             ProgressView().controlSize(.large).frame(width: size.width, height: size.height)
                         }
@@ -274,20 +284,34 @@ struct FilmStage: View {
             if !player.playing {
                 VStack {
                     HStack {
-                        Button {
-                            showNumbers.toggle()
-                        } label: {
-                            Image(systemName: showNumbers ? "number.circle.fill" : "number.circle")
+                        let required = work.ordering != nil || work.assigningRole != nil
+                        let visible = showNumbers || required
+                        Button { showNumbers.toggle() } label: {
+                            Label("编号", systemImage: visible ? "number.circle.fill" : "number.circle")
+                                .labelStyle(.titleAndIcon).font(.callout.weight(.semibold))
+                                .foregroundStyle(.white.opacity(visible ? 1 : 0.7))
+                                .padding(.horizontal, 11).frame(height: 30)
+                                .background(.regularMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(visible ? 0.22 : 0.08)))
+                                .contentShape(Capsule())
                         }
-                        .help("只在编辑时显示编号，成片不含编号")
-                        .studioButtons(.plain).font(.title2)
+                        .environment(\.colorScheme, .dark)
+                        .buttonStyle(PressStyle(hover: .prominent))
+                        .studioAnimation(value: visible)
+                        .disabled(required)
+                        .accessibilityValue(visible ? "已显示" : "已隐藏")
+                        .help(required ? "点选期间需要显示编号" : "只在编辑时显示编号，成片不含编号")
                         Spacer()
-                        if work.ordering != nil || work.assigningRole != nil {
-                            Text(work.ordering != nil ? "依次点选气泡" : "点选角色的气泡")
-                            Button("完成") {
-                                if work.ordering != nil { work.finishOrder() }
-                                work.assigningRole = nil
-                            }.studioButtons(.borderedProminent)
+                        if required {
+                            HStack {
+                                Text(work.ordering != nil ? "依次点选气泡" : "点选角色的气泡")
+                                Button("完成") {
+                                    if work.ordering != nil { work.finishOrder() }
+                                    work.assigningRole = nil
+                                }.studioButtons(.borderedProminent)
+                            }
+                            .padding(.leading, 12).padding(.trailing, 4).frame(height: 32)
+                            .background(.regularMaterial, in: Capsule()).environment(\.colorScheme, .dark)
                         }
                     }.foregroundStyle(.white)
                     Spacer()

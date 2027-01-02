@@ -207,13 +207,16 @@ struct LibraryView: View, Equatable {
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                         .padding(18).allowsHitTesting(false)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .opacity.combined(with: .scale(scale: 0.96))))
                         .task(id: catalog.status) {
                             try? await Task.sleep(for: .seconds(3))
                             if !Task.isCancelled && !studio.editing { studio.status = "" }
                         }
                 }
             }
-            .studioAnimation(StudioMotion.change, value: catalog.status.isEmpty)
+            .studioAnimation(StudioMotion.tactile, value: catalog.status.isEmpty)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
         }
@@ -240,10 +243,13 @@ struct StarterCard: View {
     let kind: Int, title: String, detail: String, icon: String
     let action: () -> Void
     @State private var hover = false
+    @Environment(\.studioReduceMotion) private var reduced
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
-                SampleArt(kind: kind).frame(height: 126).clipped()
+                SampleArt(kind: kind, lift: hover && !reduced ? 1 : 0)
+                    .frame(height: 126).clipped()
+                    .studioAnimation(StudioMotion.smooth, value: hover)
                 HStack(spacing: 10) {
                     Image(systemName: icon).font(.title3).foregroundStyle(.secondary).frame(width: 24)
                     VStack(alignment: .leading, spacing: 4) {
@@ -268,8 +274,13 @@ struct StarterCard: View {
 }
 
 // Resolution-independent illustrations of the three starting points.
-struct SampleArt: View {
+struct SampleArt: View, Animatable {
     let kind: Int
+    nonisolated var lift: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { lift }
+        set { lift = newValue }
+    }
     var body: some View {
         Canvas { c, s in
             let w = s.width
@@ -313,6 +324,9 @@ struct SampleArt: View {
                 b.rect = CGRect(center: CGPoint(x: w * 0.32, y: h * 0.38), size: CGSize(width: 85, height: 49))
                 b.tail_width = 17
                 b.tips = [CGPoint(x: w * 0.32 + 31, y: h * 0.38 + 36)]
+                c.translateBy(x: b.rect.midX, y: b.rect.midY - 2.5 * lift)
+                c.scaleBy(x: 1 + 0.03 * lift, y: 1 + 0.03 * lift)
+                c.translateBy(x: -b.rect.midX, y: -b.rect.midY)
                 let p = Path(BalloonPaths.shared.outline(b))
                 c.fill(p, with: .color(.white))
                 c.stroke(p, with: .color(color(4)), lineWidth: 2)
@@ -343,6 +357,10 @@ struct SampleArt: View {
                 }
                 c.stroke(line, with: .color(color(4)), lineWidth: 8)
                 c.stroke(line, with: .color(.white), lineWidth: 4)
+                c.translateBy(x: x + 3, y: h / 2)
+                c.rotate(by: .degrees(3 * lift))
+                c.scaleBy(x: 1 + 0.05 * lift, y: 1 + 0.05 * lift)
+                c.translateBy(x: -x - 3, y: -h / 2)
                 let p = Path(
                     BalloonPaths.shared.body(
                         "explode", CGRect(center: .init(x: x + 3, y: h / 2), size: .init(width: 71, height: 68))))
@@ -358,6 +376,7 @@ struct SampleArt: View {
                     CGRect(x: w * 0.57 + 3, y: h * 0.51 + 3, width: w * 0.43 + 6, height: h * 0.49 + 6),
                 ].enumerated() {
                     let before = c
+                    c.translateBy(x: 0, y: (index == 0 ? -1.5 : 1.5) * lift)
                     c.clip(to: Path(roundedRect: r, cornerRadius: 10))
                     landscape(r, [0.5, 0.66, 0.34][index], index == 2)
                     c = before
@@ -372,9 +391,10 @@ struct Thumb: View {
     @State private var loaded: (Int64, Date, CGImage?)?
     var body: some View {
         ZStack {
-            Color(nsColor: .quaternaryLabelColor).opacity(0.36)
+            Color.primary.opacity(0.045)
             if let loaded, loaded.0 == version, loaded.1 == modified, let image = loaded.2 {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    .overlay { Rectangle().strokeBorder(.primary.opacity(0.14), lineWidth: 0.5) }
                     .contentTransition(.opacity)
             } else {
                 Image(systemName: "photo").font(.title).foregroundStyle(.tertiary)
@@ -499,15 +519,21 @@ private struct ProjectCard: View, Equatable {
     let folders: [Folder]
     let opening: Bool
     @Environment(\.studioReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @FocusState private var focus: Target?
+    private enum Target { case cover, menu }
+    @State private var trackingMenu: NSMenu?
     @GestureState private var dragging = false
     @State private var hover = false
     var body: some View {
+        let active = hover || focus != nil || trackingMenu != nil
         Button {
             studio.open(item)
         } label: {
-            ProjectFace(studio: studio, slot: slot, highlighted: hover || opening)
+            ProjectFace(studio: studio, slot: slot, highlighted: active || opening)
         }
         .buttonStyle(PressStyle(scale: 0.98, hover: .none))
+        .focused($focus, equals: .cover)
         .opacity(dragging ? 0.6 : 1)
         .scaleEffect(opening && !reduced ? 0.98 : 1)
         .studioAnimation(StudioMotion.highlight, value: opening)
@@ -520,7 +546,11 @@ private struct ProjectCard: View, Equatable {
         .onChange(of: dragging) { _, active in
             if !active && drag.item?.id == item.id { drag.cancel() }
         }
-        .onDisappear { if drag.item?.id == item.id { drag.cancel() } }
+        .onDisappear {
+            trackingMenu = nil
+            hover = false
+            if drag.item?.id == item.id { drag.cancel() }
+        }
         .help("单击打开，拖到左侧文件夹或「未分类」可移动项目")
         .overlay(alignment: .bottomTrailing) {
             Menu {
@@ -528,12 +558,32 @@ private struct ProjectCard: View, Equatable {
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().studioHover()
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .focused($focus, equals: .menu)
+            .studioHover()
             .padding(.trailing, 3).padding(.bottom, 7)
+            .opacity(active || voiceOver ? 1 : 0)
+            .accessibilityHidden(false)
             .accessibilityLabel("项目操作")
         }
+        // Track just the pointed/focused card. Keep it highlighted while
+        // AppKit owns the pointer, including during submenu tracking.
+        .background {
+            if active {
+                Color.clear
+                    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+                        if trackingMenu == nil && (hover || focus == .menu) { trackingMenu = note.object as? NSMenu }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
+                        if note.object as? NSMenu === trackingMenu { trackingMenu = nil }
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .offset(y: hover && !reduced && !dragging ? -2 : 0)
         .onHover { hover = $0 }
-        .studioAnimation(value: hover)
+        .studioAnimation(StudioMotion.micro, value: active)
+        .studioAnimation(StudioMotion.micro, value: hover)
         .contextMenu { actions }
     }
     @ViewBuilder var actions: some View {
@@ -586,6 +636,7 @@ private struct ProjectFace: View {
                     RoundedRectangle(cornerRadius: 12).strokeBorder(
                         highlighted ? Color.accentColor : .primary.opacity(0.08), lineWidth: highlighted ? 2 : 1)
                 )
+                .shadow(color: .black.opacity(highlighted ? 0.14 : 0.035), radius: highlighted ? 7 : 2, y: 3)
                 .overlay(alignment: .topTrailing) {
                     if item.pageCount > 1 {
                         Label("\(item.pageCount) 页", systemImage: "square.stack")

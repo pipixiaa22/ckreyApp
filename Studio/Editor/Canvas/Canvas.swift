@@ -3,12 +3,19 @@ import SwiftUI
 
 struct CanvasHost: NSViewRepresentable {
     let studio: Studio
+    let overlays: CanvasOverlays
+    @Environment(\.studioReduceMotion) private var reduced
     func makeNSView(context: Context) -> StudioCanvas {
         let view = StudioCanvas(studio)
+        view.overlays = overlays
+        view.reducedMotion = reduced
         studio.canvas = view
         return view
     }
-    func updateNSView(_ view: StudioCanvas, context: Context) { view.sync() }
+    func updateNSView(_ view: StudioCanvas, context: Context) {
+        view.reducedMotion = reduced
+        view.sync()
+    }
 }
 
 // Keep selection changes off the artwork's backing store. The overlay is
@@ -19,35 +26,61 @@ private final class CanvasGuides: NSView {
     // Move guides independently of the page. Only refresh this transparent
     // bitmap when the view leaves its margins or handle sizes would drift.
     private var proxy: CALayer?
-    private let snapping = CAShapeLayer()
+    private let verticalSnap = CAShapeLayer()
+    private let horizontalSnap = CAShapeLayer()
     var hasProxy: Bool { proxy != nil }
     private var capturedOrigin = CGPoint.zero
     private var capturedScale: CGFloat = 1
+    private var capturedHandles: [Int]?
     private var capturedArea = CGRect.zero
     private var complete = false
 
-    func follow(_ canvas: StudioCanvas, displacement: CGPoint = .zero, reshape: Bool = false) {
+    func updateSnapping(_ canvas: StudioCanvas, previous: [SnapGuide]) {
         guard let host = layer else { return }
-        if canvas.snapGuides.isEmpty {
-            snapping.path = nil
-        } else {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for vertical in [true, false] {
+            let old = previous.first { $0.vertical == vertical }
+            let line = canvas.snapGuides.first { $0.vertical == vertical }
+            guard old?.coordinate != line?.coordinate else { continue }
+            let snapping = vertical ? verticalSnap : horizontalSnap
+            guard let line else {
+                snapping.removeAllAnimations()
+                snapping.path = nil
+                continue
+            }
             if snapping.superlayer == nil { host.addSublayer(snapping) }
             snapping.frame = bounds
             snapping.contentsScale = window?.backingScaleFactor ?? 2
             snapping.lineWidth = 1 / snapping.contentsScale
             snapping.strokeColor = NSColor.systemPink.cgColor
-            snapping.path = canvas.snapPath()
+            snapping.path = canvas.snapPath(line)
+            if !canvas.reducedMotion {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0
+                fade.toValue = 1
+                fade.duration = 0.08
+                snapping.add(fade, forKey: "snap")
+            }
         }
+    }
+
+    func follow(_ canvas: StudioCanvas, displacement: CGPoint = .zero, reshape: Bool = false) {
+        guard let host = layer else { return }
         let ratio = canvas.scale / capturedScale
         let top = canvas.origin + displacement + (capturedArea.origin - capturedOrigin) * ratio
         let covered = CGRect(origin: top, size: capturedArea.size.scaled(ratio))
-        if !reshape, let proxy, complete || covered.contains(bounds), (0.85...1.18).contains(ratio) {
+        let studio = canvas.studio
+        // Don't scale a cached eight-handle selection across the small-object thresholds.
+        let handlesChanged = ratio != 1 && capturedHandles != nil
+            && studio.current.map { ResizeHandles(canvas.handles($0)).visible } != capturedHandles
+        if !reshape, !handlesChanged, let proxy, complete || covered.contains(bounds), (0.85...1.18).contains(ratio) {
             proxy.position = top
             proxy.setAffineTransform(CGAffineTransform(scaleX: ratio, y: ratio))
             return
         }
 
-        let studio = canvas.studio
         var area = bounds.padded(160)
         complete = false
         if studio.doc.page == nil, studio.doc.dual == nil, studio.canEditOne,
@@ -84,6 +117,7 @@ private final class CanvasGuides: NSView {
         capturedArea = area
         capturedOrigin = canvas.origin + displacement
         capturedScale = canvas.scale
+        capturedHandles = studio.canEditOne ? studio.current.map { ResizeHandles(canvas.handles($0)).visible } : nil
         overlay.contents = image
         overlay.bounds = CGRect(origin: .zero, size: area.size)
         overlay.position = area.origin
@@ -91,9 +125,9 @@ private final class CanvasGuides: NSView {
     }
 
     func thaw() {
-        snapping.removeFromSuperlayer()
         proxy?.removeFromSuperlayer()
         proxy = nil
+        capturedHandles = nil
         needsDisplay = true
     }
 
@@ -164,6 +198,19 @@ private final class CanvasGuides: NSView {
 @MainActor final class StudioCanvas: NSView {
     unowned let studio: Studio
     private let guides = CanvasGuides()
+    weak var overlays: CanvasOverlays?
+    var feedbackLayer: CALayer? { guides.layer }
+    var reducedMotion = false {
+        didSet {
+            if reducedMotion && !oldValue { finishEntrance(); showControl(nil) }
+        }
+    }
+    var entrance: (item: Element, sprite: CALayer)?
+    var hoverControl: HoverControl?
+    var hoverHighlight: CAShapeLayer?
+    private var snapFeedback = SnapFeedback()
+    private var overlaySettle: DispatchWorkItem?
+    var viewportMoving: Bool { viewport != nil || overlaySettle != nil }
     private(set) var photoPreview: PhotoPreview?
     private var panelPreview: PanelPreview?
     private var layerPreview: InteractiveLayerPreview?
@@ -188,19 +235,30 @@ private final class CanvasGuides: NSView {
     var shift = CGPoint.zero {
         didSet {
             if shift != oldValue {
+                finishEntrance()
+                showControl(nil)
                 finishLayerPreview()
                 redrawGuides()
+                refreshOverlays()
             }
         }
     }
     var fitting = true
-    var holdingSpace = false
+    var holdingSpace = false { didSet { refreshOverlays() } }
     var spaceDragged = false
     var trackpadTurn = false
     var lastDragPoint: CGPoint?
     var turnDelta: CGFloat = 0
     var snapTargets: SnapTargets?
-    var snapGuides = [SnapGuide]() { didSet { if oldValue != snapGuides { redrawGuides() } } }
+    var snapGuides = [SnapGuide]() {
+        didSet {
+            guard oldValue != snapGuides else { return }
+            guides.updateSnapping(self, previous: oldValue)
+            if !reducedMotion, snapFeedback.entered(snapGuides, from: oldValue, at: CACurrentMediaTime()) {
+                StudioMotion.haptic(.alignment)
+            }
+        }
+    }
     var drag: Drag? {
         didSet {
             if drag == nil {
@@ -211,7 +269,11 @@ private final class CanvasGuides: NSView {
                 snapTargets = nil
                 snapGuides = []
                 redrawGuides()
+            } else {
+                showControl(nil)
+                finishEntrance()
             }
+            refreshOverlays()
         }
     }
     var marquee: CGRect? { didSet { redrawGuides() } }
@@ -227,7 +289,11 @@ private final class CanvasGuides: NSView {
     var previousTarget: Selection = .none
     var previousCompare: Selection = .none
     var textView: StudioTextView?
-    var textLayer: UUID? { didSet { if textLayer != oldValue { redrawGuides() } } }
+    var textLayer: UUID? {
+        didSet {
+            if textLayer != oldValue { showControl(nil); redrawGuides(); refreshOverlays() }
+        }
+    }
     var textLobe = 0
     private var previousTail = 0
     var lastSize = CGSize.zero
@@ -285,7 +351,12 @@ private final class CanvasGuides: NSView {
     }
     func focus() { window?.makeFirstResponder(self) }
     func redrawGuides() { if !guides.hasProxy { guides.needsDisplay = true } }
-    var origin: CGPoint { bounds.center + shift - studio.doc.rect.center * scale }
+    // Reuse the old 70 pt of fit margins, reserving more at the bottom for
+    // the capsules. Use the same center for pointer-anchored magnification.
+    private var viewportCenter: CGPoint {
+        bounds.center - CGPoint(x: 0, y: CanvasOverlays.clearance - 35)
+    }
+    var origin: CGPoint { viewportCenter + shift - studio.doc.rect.center * scale }
     func screen(_ pt: CGPoint) -> CGPoint { origin + pt * scale }
     func world(_ pt: CGPoint) -> CGPoint { (pt - origin) * (1 / scale) }
     func screen(_ box: CGRect) -> CGRect { .init(origin: screen(box.origin), size: box.size.scaled(scale)) }
@@ -294,11 +365,14 @@ private final class CanvasGuides: NSView {
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         if size != lastSize {
+            finishEntrance()
+            showControl(nil)
             finishViewport()
             finishLayerPreview()
             lastSize = size
             redrawGuides()
             if fitting { fit() } else { needsDisplay = true }
+            refreshOverlays()
         }
     }
     func fittedScale(_ rect: CGRect, widthOnly: Bool = false) -> CGFloat {
@@ -325,6 +399,7 @@ private final class CanvasGuides: NSView {
               let preview = ViewportPreview(self) else { return }
         addSubview(preview, positioned: .below, relativeTo: guides)
         viewport = preview
+        refreshOverlays()
         #if DEBUG
             viewportCaptures += 1
         #endif
@@ -348,6 +423,17 @@ private final class CanvasGuides: NSView {
 
     private func updateViewport(debounce: Bool) {
         guard let viewport else {
+            // Video and very large pages can pan without a viewport snapshot.
+            if debounce, overlays != nil {
+                overlaySettle?.cancel()
+                let settle = DispatchWorkItem { [weak self] in
+                    self?.overlaySettle = nil
+                    self?.refreshOverlays()
+                }
+                overlaySettle = settle
+                refreshOverlays()
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100), execute: settle)
+            }
             needsDisplay = true
             textView?.updateInlineFrame()
             return
@@ -376,10 +462,16 @@ private final class CanvasGuides: NSView {
     }
 
     func finishViewport(prepared: Bool = false) {
+        if let overlaySettle {
+            overlaySettle.cancel()
+            self.overlaySettle = nil
+            refreshOverlays()
+        }
         guard let viewport else { return }
         settle?.cancel()
         settle = nil
         self.viewport = nil
+        refreshOverlays()
         guides.thaw()
         viewport.removeFromSuperview()
         publishZoom(final: true)
@@ -398,6 +490,8 @@ private final class CanvasGuides: NSView {
     func zoom(by factor: CGFloat) { setZoom(scale * factor) }
 
     func setZoom(_ newScale: CGFloat, around point: CGPoint? = nil, manual: Bool = true, continuous: Bool = false) {
+        finishEntrance()
+        showControl(nil)
         hoverLayer = nil
         let old = scale
         let target = newScale.bounded(0.002, 16)
@@ -409,7 +503,7 @@ private final class CanvasGuides: NSView {
         }
         scale = target
         if let pt = point {
-            let anchor = pt - bounds.center
+            let anchor = pt - viewportCenter
             shift = anchor - (anchor - shift) * (scale / old)
         }
         if manual { fitting = false }
@@ -420,6 +514,7 @@ private final class CanvasGuides: NSView {
         }
         publishZoom(final: viewport == nil)
         updateViewport(debounce: continuous)
+        if viewport == nil { refreshOverlays() }
     }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -476,7 +571,10 @@ private final class CanvasGuides: NSView {
             needsDisplay = true
         }
         guard let preview = layerPreview, preview.ids == ids else { return false }
-        if case .move = drag, ids.count > 1, doc.page == nil, doc.dual == nil,
+        // Translate the cached handle image with a single bubble as well as
+        // groups. A moving selection doesn't need to rasterize four shadows per frame.
+        if case .move = drag, doc.page == nil, doc.dual == nil,
+           (ids.count > 1 || studio.current?.kind == .bubble),
            let id = studio.primaryID, let before = original.element(.layer(id)), let current = studio.current {
             guides.follow(self, displacement: (current.pose.pos - before.pose.pos) * scale)
         } else if case .curve = drag {
@@ -511,6 +609,10 @@ private final class CanvasGuides: NSView {
     }
 
     func sync() {
+        if !studio.previewingInteraction { refreshOverlays() }
+        if let entrance, studio.current != entrance.item || studio.doc.layers.last?.id != entrance.item.id {
+            finishEntrance()
+        }
         if let recipe = studio.adjustedPreview.recipe, !studio.loadingPage, studio.compare == .none {
             if let photoPreview, photoPreview.target != studio.selection { discardPhoto(photoPreview) }
             if photoPreview == nil, let view = PhotoPreview(canvas: self, target: studio.selection) {
@@ -531,6 +633,10 @@ private final class CanvasGuides: NSView {
         let panelActive = baseChanged && updatePanelPreview(d)
         if baseChanged && !panelActive { cachedBackground = nil }
         let layersChanged = d.layers != cachedDocument.layers
+        if hoverControl != nil && (baseChanged || layersChanged || previousTarget != studio.selection
+            || previousIDs != studio.selectedIDs || previousTail != studio.activeTail || studio.tool != .select) {
+            showControl(nil)
+        }
         if viewport != nil && (baseChanged || layersChanged || studio.loadingPage || studio.busy != nil
             || previousTarget != studio.selection || previousIDs != studio.selectedIDs || previousTail != studio.activeTail
             || studio.inGesture || textView != nil) {
@@ -550,7 +656,9 @@ private final class CanvasGuides: NSView {
             previewDeclined = false
             finishLayerPreview()
         }
-        if (baseChanged && !panelActive) || d.layers.count != cachedDocument.layers.count {
+        let insertingSprite = entrance != nil && d.layers.count == cachedDocument.layers.count + 1
+            && d.layers.dropLast().elementsEqual(cachedDocument.layers)
+        if (baseChanged && !panelActive) || (d.layers.count != cachedDocument.layers.count && !insertingSprite) {
             finishLayerPreview()
             needsDisplay = true
         } else if layersChanged && !updateLayerPreview(d) {
@@ -628,7 +736,7 @@ private final class CanvasGuides: NSView {
                 renderer.drawBackground(c)
             }
             for (index, e) in doc.layers.prefix(layerPreview?.index ?? doc.layers.count).enumerated()
-            where e.pose.visible && screen(e.visualBounds).intersects(dirtyRect) {
+            where e.pose.visible && e.id != entrance?.item.id && screen(e.visualBounds).intersects(dirtyRect) {
                 renderer.drawLayer(e, index, c)
             }
         }
@@ -714,21 +822,14 @@ private final class CanvasGuides: NSView {
                     c.paint(CGPath(rect: bounds.padded(4), transform: nil), stroke: tint, width: 1.5)
                 }
             }
-        } else if let e = studio.current, e.pose.visible, textLayer == nil {
+        } else if let e = studio.current, e.pose.visible, textLayer == nil, entrance == nil {
             let points = handles(e)
             if e.kind != .lines {
                 let outline = CGMutablePath()
                 outline.addLines(between: [points[0], points[2], points[4], points[6]])
                 outline.closeSubpath()
                 c.paint(outline, stroke: tint, width: 1.3)
-                if e.kind != .lines {
-                    for pt in points {
-                        let r = CGRect(center: pt, size: CGSize(width: 8, height: 8))
-                        c.paint(
-                            CGPath(roundedRect: r, cornerWidth: 2, cornerHeight: 2, transform: nil),
-                            fill: NSColor.white.cgColor, stroke: tint, width: 1.3)
-                    }
-                }
+                ResizeHandles(points).draw(c, tint: tint, live: studio.previewingInteraction && includeGesture)
                 if e.kind == .bubble, e.bubble.tailVisible {
                     if let curve = e.bubble.bezier(at: studio.activeTail) {
                         let points = [curve.root, curve.first, curve.tip, curve.second].map {
