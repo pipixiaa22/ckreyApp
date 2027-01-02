@@ -176,6 +176,7 @@ struct StudioRoot: View {
     @AppStorage("studio-appearance") private var appearance = "system"
     @Environment(\.studioReduceMotion) private var reduced
     @State private var showNavigationProgress = false
+    @State private var compactToolbar = false
     var body: some View {
         ZStack {
             ZStack {
@@ -205,7 +206,8 @@ struct StudioRoot: View {
                 layer.add(fade, forKey: "project-navigation")
             }
             .navigationTitle("")
-            .toolbar { StudioToolbar(studio: studio) }
+            .onGeometryChange(for: Bool.self) { $0.size.width < 1120 } action: { compactToolbar = $0 }
+            .toolbar { StudioToolbar(studio: studio, compact: compactToolbar) }
             .disabled(studio.busy != nil && studio.navigation == nil)
             .allowsHitTesting(studio.busy == nil)
             CatalogWriteShield(studio: studio)

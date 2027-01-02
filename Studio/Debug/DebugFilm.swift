@@ -251,7 +251,14 @@
                 try await wait { window.attachedSheet == nil }
             }
             work.playPage()
-            try await Task.sleep(for: .milliseconds(600))
+            try await wait { work.player.playing }
+            let start = work.player.head
+            work.showTimeline = false
+            try await Task.sleep(for: .milliseconds(320))
+            let folded = work.player.head
+            work.showTimeline = true
+            try await Task.sleep(for: .milliseconds(320))
+            try require(work.player.playing && folded > start && work.player.head > folded, "收放时间线时播放中断")
             try require(work.player.error == nil && work.player.head > (work.shot?.start ?? 0), "播放时钟未前进")
             work.player.pause()
             try require(await studio.save(), "保存 v4")
@@ -422,7 +429,7 @@
             guard idle != over, idle == out, work.cueID == before else { throw StudioError("对白悬停或移出状态异常") }
         }
 
-        private static func pointer(_ window: NSWindow, from: CGPoint, to: CGPoint? = nil, clicks: Int = 1)
+        static func pointer(_ window: NSWindow, from: CGPoint, to: CGPoint? = nil, clicks: Int = 1)
             async throws
         {
             let steps = to == nil ? 1 : 12
@@ -438,7 +445,7 @@
                         windowNumber: window.windowNumber, context: nil, eventNumber: 31,
                         clickCount: i / (steps + 1) + 1, pressure: 1
                     )
-                else { throw StudioError("无法创建剪辑台鼠标事件") }
+                else { throw StudioError("无法创建窗口鼠标事件") }
                 NSApp.postEvent(event, atStart: false)
             }
             try await Task.sleep(for: .milliseconds(300))

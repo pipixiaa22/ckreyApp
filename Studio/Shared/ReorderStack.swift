@@ -12,6 +12,7 @@ struct ReorderStack<Row: View>: View {
     @ViewBuilder let row: (Int) -> Row
     @GestureState private var drag: DragGesture.Value?
     @State private var size = CGSize.zero
+    @Environment(\.studioReduceMotion) private var reduced
 
     private var pitch: CGFloat { length + spacing }
     private func position(_ p: CGPoint) -> CGFloat { axis == .horizontal ? p.x : p.y }
@@ -46,8 +47,13 @@ struct ReorderStack<Row: View>: View {
                 },
             including: ids.count > 1 ? .all : .subviews
         )
-        .onChange(of: drag.flatMap(destination)) { _, target in
-            if let target, ids.indices.contains(target) { scroll.scrollTo(ids[target]) }
+        .onChange(of: drag != nil) { _, active in
+            if active && !reduced { StudioMotion.haptic(.generic) }
+        }
+        .onChange(of: drag.flatMap(destination)) { previous, target in
+            guard let target, ids.indices.contains(target) else { return }
+            if previous != nil && !reduced { StudioMotion.haptic(.alignment) }
+            scroll.scrollTo(ids[target])
         }
     }
 
@@ -67,9 +73,13 @@ struct ReorderStack<Row: View>: View {
                     if active { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 1.5) }
                 }
                 .opacity(active && to == nil ? 0.55 : 1)
+                .scaleEffect(active && !reduced ? 1.03 : 1)
+                .shadow(color: .black.opacity(active ? 0.18 : 0), radius: 10, y: 4)
+                .studioAnimation(StudioMotion.tactile, value: active)
                 .offset(x: axis == .horizontal ? displacement : 0, y: axis == .vertical ? displacement : 0)
-                .studioAnimation(StudioMotion.change, value: displacement)
+                .studioAnimation(StudioMotion.smooth, value: displacement)
                 .offset(x: axis == .horizontal ? travel : 0, y: axis == .vertical ? travel : 0)
+                .studioAnimation(StudioMotion.smooth, value: active)
                 .zIndex(active ? 1 : 0)
                 .id(id)
         }

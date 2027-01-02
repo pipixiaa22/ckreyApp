@@ -24,9 +24,11 @@ struct FilmView: View {
             FilmTransport(work: work, player: work.player)
             if work.showTimeline {
                 FilmTimeline(work: work, player: work.player)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             FilmJobBar(work: work, delivery: work.delivery)
         }
+        .studioAnimation(StudioMotion.smooth, value: work.showTimeline)
         .studioButtons(.automatic)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $work.panel, onDismiss: { work.player.stopAudition() }) { panel in

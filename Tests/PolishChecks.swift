@@ -1,7 +1,51 @@
 import AppKit
 
 extension Checks {
+    @MainActor private static func checkCanvasFeedback() throws {
+        func indices(_ width: CGFloat, _ height: CGFloat) -> Set<Int> {
+            let points = [CGPoint.zero, CGPoint(x: width / 2, y: 0), CGPoint(x: width, y: 0),
+                CGPoint(x: width, y: height / 2), CGPoint(x: width, y: height),
+                CGPoint(x: width / 2, y: height), CGPoint(x: 0, y: height), CGPoint(x: 0, y: height / 2)]
+            return Set(ResizeHandles(points.map { CGPoint(x: -$0.y, y: $0.x) }).visible)
+        }
+        try check(indices(56, 56) == Set(0..<8))
+        try check(indices(55, 80) == [0, 2, 3, 4, 6, 7])
+        try check(indices(80, 28) == [0, 1, 2, 4, 5, 6])
+        try check(indices(27, 90) == [4] && indices(120, 12) == [4])
+
+        let area = CGRect(x: 0, y: 0, width: 500, height: 400)
+        let box = CGRect(x: 16, y: 84, width: 60, height: 60)
+        let above = CanvasOverlays.frame(for: box, in: area, avoiding: [])
+        try check(above?.minX == 8 && above?.maxY == 70)
+        let below = CanvasOverlays.frame(for: box, in: area, avoiding: [CGPoint(x: 80, y: 55)])
+        try check(below?.minY == 158, "浮动工具条应避开尾尖")
+        try check(CanvasOverlays.frame(for: area, in: area, avoiding: []) == nil)
+
+        var haptics = SnapFeedback()
+        let a = SnapGuide(vertical: true, coordinate: 10, adjustment: 1)
+        let b = SnapGuide(vertical: true, coordinate: 10, adjustment: 2)
+        let c = SnapGuide(vertical: false, coordinate: 10, adjustment: 1)
+        try check(haptics.entered([a], from: [], at: 0))
+        try check(!haptics.entered([a, c], from: [a], at: 0.040))
+        try check(!haptics.entered([b], from: [a], at: 0.100))
+        try check(haptics.entered([b, c], from: [b], at: 0.110))
+    }
+
+    private static func checkScrub() throws {
+        var scrub = ValueScrub(1)
+        func drag(_ x: CGFloat, _ flags: NSEvent.ModifierFlags = []) -> CGFloat {
+            scrub.move(to: x, flags: flags, step: 0.5, range: 0...5)
+            return scrub.value
+        }
+        try check(drag(4) == 1.5 && drag(8, .shift) == 4, "切换速度不能回算之前的距离")
+        try check(drag(18, .option) == 4 && drag(28, .option) == 4.5, "精调累积到完整步长")
+        try check(drag(96) == 5 && drag(92) == 4.5, "到达上限后反向拖动应立即生效")
+        try check(drag(-100) == 0 && drag(-96) == 0.5, "到达下限后反向拖动应立即生效")
+    }
+
     @MainActor static func polish(_ root: URL) async throws {
+        try checkScrub()
+        try checkCanvasFeedback()
         try bubblePreferences(root)
         let lib = try Library(root: root.appendingPathComponent("polish"))
         let suite = "local.mangastudio.polish.\(UUID())"

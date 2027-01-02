@@ -159,29 +159,24 @@ extension StudioCanvas {
         if event.phase == .ended || event.phase.isEmpty { mouseUp(with: event) }
     }
 
-    func snapPath() -> CGPath {
+    func snapPath(_ g: SnapGuide) -> CGPath {
         let pixel = 1 / (window?.backingScaleFactor ?? 2)
         let area = bounds.intersection(artwork)
         let path = CGMutablePath()
         guard !area.isEmpty else { return path }
-        for g in snapGuides {
-            let u = (g.vertical ? origin.x : origin.y) + g.coordinate * scale
-            let v = (u / pixel).rounded() * pixel + pixel / 2
-            if g.vertical, v >= area.minX, v <= area.maxX {
-                path.move(to: CGPoint(x: v, y: area.minY))
-                path.addLine(to: CGPoint(x: v, y: area.maxY))
-            } else if !g.vertical, v >= area.minY, v <= area.maxY {
-                path.move(to: CGPoint(x: area.minX, y: v))
-                path.addLine(to: CGPoint(x: area.maxX, y: v))
-            }
+        let u = (g.vertical ? origin.x : origin.y) + g.coordinate * scale
+        let v = (u / pixel).rounded() * pixel + pixel / 2
+        if g.vertical, v >= area.minX, v <= area.maxX {
+            path.move(to: CGPoint(x: v, y: area.minY))
+            path.addLine(to: CGPoint(x: v, y: area.maxY))
+        } else if !g.vertical, v >= area.minY, v <= area.maxY {
+            path.move(to: CGPoint(x: area.minX, y: v))
+            path.addLine(to: CGPoint(x: area.maxX, y: v))
         }
         return path
     }
 
     func drawGestureGuides(_ c: CGContext) {
-        if !snapGuides.isEmpty {
-            c.paint(snapPath(), stroke: NSColor.systemPink.cgColor, width: 1 / (window?.backingScaleFactor ?? 2))
-        }
         if case .seam(let seam) = drag, let page = studio.doc.page,
             let a = seam.before.first, let b = seam.after.first,
             page.panels.indices.contains(a), page.panels.indices.contains(b) {

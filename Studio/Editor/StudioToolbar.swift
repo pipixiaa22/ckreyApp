@@ -4,6 +4,7 @@ import SwiftUI
 // inherits the library sidebar's width as a temporary leading inset.
 struct StudioToolbar: ToolbarContent {
     let studio: Studio
+    let compact: Bool
 
     var body: some ToolbarContent {
         if studio.showingFilm, let work = studio.filmSession {
@@ -26,8 +27,8 @@ struct StudioToolbar: ToolbarContent {
                 Button("导出…") { work.panel = .export }.studioButtons(.borderedProminent)
             }
         } else {
-            ToolbarItem(placement: .navigation) { ProjectNavigationButtons(studio: studio) }
-            ProjectTools(studio: studio)
+            ToolbarItem(placement: .navigation) { ProjectNavigationButtons(studio: studio, compact: compact) }
+            ProjectTools(studio: studio, compact: compact)
             ToolbarItem(placement: .primaryAction) { PrimaryButton(studio: studio) }
             if studio.editing { ToolbarItem(placement: .primaryAction) { ProjectMenu(studio: studio) } }
         }
@@ -36,6 +37,7 @@ struct StudioToolbar: ToolbarContent {
 
 private struct ProjectNavigationButtons: View {
     let studio: Studio
+    let compact: Bool
     @AppStorage("library-sidebar-visible") private var showSidebar = true
 
     var body: some View {
@@ -49,7 +51,7 @@ private struct ProjectNavigationButtons: View {
                 Button { if studio.busy == nil { studio.renameCurrent() } } label: {
                     HStack(spacing: 6) {
                         Text(studio.project?.name ?? "").fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: 190)
+                            .frame(maxWidth: compact ? 118 : 190)
                         Image(systemName: "pencil").font(.callout).foregroundStyle(.secondary)
                     }
                 }.studioButtons(.automatic).help("重命名项目")
@@ -72,6 +74,15 @@ private struct ProjectNavigationButtons: View {
 // inside one item makes AppKit reuse its first label for every action.
 private struct ProjectTools: ToolbarContent {
     let studio: Studio
+    let compact: Bool
+
+    @ViewBuilder private func toolLabel(_ title: String, _ icon: String) -> some View {
+        if compact {
+            Label(title, systemImage: icon).labelStyle(.iconOnly)
+        } else {
+            Label(title, systemImage: icon).labelStyle(.titleAndIcon)
+        }
+    }
 
     var body: some ToolbarContent {
         if studio.editing {
@@ -86,18 +97,15 @@ private struct ProjectTools: ToolbarContent {
                 }
                 .studioButtons(.automatic).disabled(!studio.canRedo || studio.busy != nil).help(
                     "重做" + studio.redoName + "  ⇧⌘Z")
-                Button { studio.performShortcut(.append) } label: {
-                    Label("添加图片", systemImage: "photo.badge.plus").labelStyle(.titleAndIcon)
+                Menu {
+                    Button("添加图片为新页面…") { studio.performShortcut(.append) }
+                    Button("打开图片、视频或工程…") { studio.performShortcut(.open) }
+                } label: {
+                    toolLabel("添加图片", "photo.badge.plus")
+                } primaryAction: {
+                    studio.performShortcut(.append)
                 }
-                .studioButtons(.automatic).help(studio.shortcuts.help(.append, "批量添加图片，每张图独立一页"))
-                Button { studio.performShortcut(.open) } label: {
-                    Label("打开素材", systemImage: "folder")
-                }
-                .studioButtons(.automatic).help(studio.shortcuts.help(.open, "导入图片、视频或工程"))
-                Button { studio.performShortcut(.save) } label: {
-                    Label("保存", systemImage: "square.and.arrow.down")
-                }
-                .studioButtons(.automatic).disabled(studio.publication.isEmpty).help(studio.shortcuts.help(.save))
+                .help(studio.shortcuts.help(.append, "每张图片添加为一页，点箭头打开其他素材或工程"))
                 Button {
                     studio.canvas?.focus()
                     if studio.showInspector && studio.showDialogue {
@@ -106,13 +114,12 @@ private struct ProjectTools: ToolbarContent {
                         studio.showInspector = true; studio.showDialogue = true
                     }
                 } label: {
-                    Label("对白", systemImage: studio.showInspector && studio.showDialogue ? "text.bubble.fill" : "text.bubble")
-                        .labelStyle(.titleAndIcon)
+                    toolLabel("对白", studio.showInspector && studio.showDialogue ? "text.bubble.fill" : "text.bubble")
                         .foregroundStyle(studio.showInspector && studio.showDialogue ? Color.accentColor : .primary)
                         .accessibilityAddTraits(studio.showInspector && studio.showDialogue ? .isSelected : [])
                 }.studioButtons(.automatic).help(studio.shortcuts.help(.search, "全文对白"))
                 Button { studio.startFilm() } label: {
-                    Label("做视频", systemImage: "film.stack").labelStyle(.titleAndIcon)
+                    toolLabel("做视频", "film.stack")
                 }.disabled(studio.publication.isEmpty).help("为漫画添加配音与转场")
                 Button {
                     if studio.showDialogue {
@@ -160,6 +167,9 @@ private struct ProjectMenu: View {
 
     var body: some View {
         Menu {
+            Button("保存项目") { studio.performShortcut(.save) }
+                .disabled(studio.publication.isEmpty)
+            Divider()
             if studio.publication.film != nil {
                 Label("v4 工程 · 含视频草稿", systemImage: "film")
                 Button("导出仅漫画副本…") { studio.exportComicOnly() }
@@ -179,8 +189,9 @@ private struct ProjectMenu: View {
             Button("键盘快捷键") { studio.sheet = .help }
             Button("关于漫格") { studio.sheet = .about }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: studio.dirty ? "ellipsis.circle.fill" : "ellipsis.circle")
         }
+        .accessibilityLabel("项目菜单").help(studio.shortcuts.help(.save, "保存及更多项目操作"))
         .menuIndicator(.hidden).studioHover().allowsHitTesting(studio.busy == nil)
     }
 }

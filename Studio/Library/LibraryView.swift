@@ -207,13 +207,16 @@ struct LibraryView: View, Equatable {
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                         .padding(18).allowsHitTesting(false)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .opacity.combined(with: .scale(scale: 0.96))))
                         .task(id: catalog.status) {
                             try? await Task.sleep(for: .seconds(3))
                             if !Task.isCancelled && !studio.editing { studio.status = "" }
                         }
                 }
             }
-            .studioAnimation(StudioMotion.change, value: catalog.status.isEmpty)
+            .studioAnimation(StudioMotion.tactile, value: catalog.status.isEmpty)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
         }

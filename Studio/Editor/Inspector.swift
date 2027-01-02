@@ -69,6 +69,7 @@ extension Binding where Value == CGFloat {
 }
 
 struct SectionBox<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     @ViewBuilder let content: () -> Content
     let compact: Bool
@@ -78,13 +79,41 @@ struct SectionBox<Content: View>: View {
         self.content = content
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-            Text(title).font(.headline)
+        let dark = scheme == .dark
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, compact ? 9 : 16)
-        Divider()
+        .padding(compact ? 10 : 12)
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(dark ? Color.white.opacity(0.045) : Color.primary.opacity(0.035))
+                .strokeBorder(dark ? Color.white.opacity(0.07) : Color.primary.opacity(0.06), lineWidth: 0.75)
+        }
+        .padding(.horizontal, 10).padding(.top, 8)
+    }
+}
+
+// Integrate each movement separately so changing modifiers mid-drag never
+// rescales the distance already travelled. Keep sub-step motion until it adds up.
+struct ValueScrub {
+    var value: CGFloat
+    private var previous: CGFloat = 0
+    private var remainder: CGFloat = 0
+
+    init(_ value: CGFloat) { self.value = value }
+
+    mutating func move(to x: CGFloat, flags: NSEvent.ModifierFlags, step: CGFloat, range: ClosedRange<CGFloat>) {
+        let speed: CGFloat = flags.contains(.option) ? 0.2 : (flags.contains(.shift) ? 5 : 1)
+        remainder += (x - previous) * speed / 4
+        previous = x
+        let steps = remainder.rounded(.towardZero)
+        remainder -= steps
+        value = (value + steps * step).bounded(range.lowerBound, range.upperBound)
+        if (value == range.lowerBound && remainder < 0) || (value == range.upperBound && remainder > 0) {
+            remainder = 0
+        }
     }
 }
 
@@ -97,6 +126,36 @@ struct ValueRow: View {
     let editing: (Bool) -> Void
     let symbols: PhotoScale?
     @State private var reading: CGFloat?
+    @State private var scrub: ValueScrub?
+    @GestureState private var dragging = false
+
+    private func finishScrub() {
+        guard scrub != nil else { return }
+        scrub = nil
+        reading = nil
+        editing(false)
+    }
+
+    private func scrubGesture(_ limited: Binding<CGFloat>) -> some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { drag in
+                let delta = drag.translation
+                guard scrub != nil || abs(delta.width) > abs(delta.height) else { return }
+                var current = scrub ?? ValueScrub(limited.wrappedValue)
+                let previous = current.value
+                let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                current.move(to: delta.width, flags: flags, step: step, range: range)
+                if scrub == nil { editing(true) }
+                scrub = current
+                if current.value != previous {
+                    limited.wrappedValue = current.value
+                    if symbols != nil { reading = limited.wrappedValue }
+                }
+            }
+            .onEnded { _ in finishScrub() }
+    }
+
     init(
         _ title: String, _ binding: Binding<CGFloat>, _ range: ClosedRange<CGFloat>, step: CGFloat = 1,
         unit: String = "", symbols: PhotoScale? = nil, editing: @escaping (Bool) -> Void = { _ in }
@@ -124,6 +183,12 @@ struct ValueRow: View {
         HStack(spacing: symbols == nil ? 8 : 5) {
             Text(title).font(.callout).frame(width: symbols == nil ? 63 : 52, alignment: .leading)
                 .lineLimit(1).minimumScaleFactor(0.83)
+                .contentShape(Rectangle())
+                .pointerStyle(.columnResize)
+                .help("左右拖动调整，按住 ⇧ 加快，按住 ⌥ 精调")
+                .gesture(scrubGesture(limited))
+                .onChange(of: dragging) { _, active in if !active { finishScrub() } }
+                .onDisappear { finishScrub() }
             if let symbols { symbols.icon(high: false) }
             Slider(
                 value: Binding<CGFloat>(
@@ -161,6 +226,7 @@ struct ChoiceRow: View {
     }
 }
 struct TintRow: View {
+    private static let presets = ["#ffffffff", "#ff1f2024", "#ffffd341", "#ffff6256", "#ff4b80ed"]
     let title: String
     @Binding var value: String
     init(_ title: String, _ value: Binding<String>) {
@@ -168,24 +234,41 @@ struct TintRow: View {
         self._value = value
     }
     var body: some View {
-        HStack(spacing: 7) {
-            Text(title).font(.callout)
-            Spacer()
-            ForEach(["#ffffffff", "#ff1f2024", "#ffffd341", "#ffff6256", "#ff4b80ed"], id: \.self) { color in
+        let selected = NSColor(argb: value).hex
+        let custom = !Self.presets.contains(selected)
+        HStack(spacing: 8) {
+            Text(title).font(.callout).lineLimit(1).minimumScaleFactor(0.9)
+            Spacer(minLength: 0)
+            ForEach(Self.presets, id: \.self) { color in
+                let active = selected == color
                 Button {
                     value = color
                 } label: {
                     Circle().fill(Color(nsColor: NSColor(argb: color))).frame(width: 15, height: 15)
                         .overlay(Circle().strokeBorder(.primary.opacity(0.16)))
-                }.buttonStyle(PressStyle(scale: 0.82, hover: .swatch)).accessibilityLabel(color)
+                }.buttonStyle(PressStyle(scale: 0.90, hover: active ? .none : .swatch))
+                .overlay {
+                    if active { Circle().strokeBorder(.primary, lineWidth: 1.5).padding(-3.5).allowsHitTesting(false) }
+                }
+                .accessibilityLabel(color)
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
             ColorPicker(title, selection: $value.paint).labelsHidden().studioHover()
+                .overlay {
+                    if custom {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.65), lineWidth: 1.5)
+                            .padding(-2).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityAddTraits(custom ? .isSelected : [])
         }
     }
 }
 
 struct Inspector: View {
     let studio: Studio
+    @State private var entrance: InspectorTab?
+    @State private var offset: CGFloat = 0
     var tabs: [InspectorTab] {
         if studio.selectedIDs.count > 1 { return [.object, .layers] }
         var tabs: [InspectorTab] = []
@@ -242,14 +325,22 @@ struct Inspector: View {
                             }
                         }
                     }.padding(.bottom, 16)
-                }
+                }.studioScrollFade()
             }
             .studioButtons(.automatic)
-            .studioReveal(on: displayed == .layers ? .none : studio.selection, x: 8)
             .id(displayed)
             .transition(.identity)
             .animation(nil, value: displayed)
-            .studioReveal(on: displayed, x: 7, from: 0.72)
+            .studioReveal(on: entrance, x: offset, from: 0.72, duration: 0.16)
+            .onChange(of: displayed) { previous, next in
+                // A selection may replace the tab set. Only slide between visible peers.
+                if let from = options.firstIndex(of: previous), let to = options.firstIndex(of: next) {
+                    offset = to > from ? 6 : -6
+                } else {
+                    offset = 0
+                }
+                entrance = next
+            }
             .clipped()
         }.background(.bar)
     }

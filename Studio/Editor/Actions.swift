@@ -373,6 +373,9 @@ extension Studio {
         var e = Element(.bubble(b), at: pos)
         e.clamp(to: doc.rect)
         add(e, name: "添加" + b.label)
+        // Only this creation path animates. Restored, duplicated and pasted
+        // layers can have identical document deltas.
+        if let inserted = current, inserted.id == e.id { canvas?.presentBubble(inserted) }
         if type || b.style == "info" || b.style == "text" {
             DispatchQueue.main.async { [weak self, id = e.id, page = currentPage.id, owner = project?.id] in
                 guard let self, self.currentPage.id == page, self.project?.id == owner, self.selection == .layer(id)
@@ -464,7 +467,7 @@ extension Studio {
         edit("翻转") { e in
             if e.kind == .media {
                 if x { e.media.flip_h.toggle() } else { e.media.flip_v.toggle() }
-            } else if e.kind == .bubble {
+            } else if e.kind == .bubble || e.kind == .redaction {
                 let center = e.bounds.center
                 for i in (x ? [0, 1] : [2, 3]) { e.pose.matrix[i] *= -1 }
                 e.pose.pos = e.pose.pos + (center - e.bounds.center)

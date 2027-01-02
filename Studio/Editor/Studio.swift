@@ -367,7 +367,9 @@ enum Destination: Equatable {
         get { viewport.canvas }
         set { viewport.canvas = newValue }
     }
-    @ObservationIgnored weak var activeTextEditor: StudioTextView?
+    @ObservationIgnored weak var activeTextEditor: StudioTextView? {
+        didSet { if activeTextEditor !== oldValue { canvas?.refreshOverlays() } }
+    }
     var textSelection: TextSelection? {
         get { editor.textSelection }
         set { editor.textSelection = newValue }

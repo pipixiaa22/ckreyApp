@@ -102,6 +102,7 @@ struct FilmInspector: View {
                         }
                     }.padding(13)
                 }
+                .studioScrollFade()
                 .onChange(of: work.cueID) { _, id in
                     if let id {
                         withAnimation(reduced ? nil : StudioMotion.change) { proxy.scrollTo(id) }
