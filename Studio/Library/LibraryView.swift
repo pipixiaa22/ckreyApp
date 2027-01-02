@@ -268,6 +268,7 @@ struct StarterCard: View {
             )
             .shadow(color: .black.opacity(hover ? 0.12 : 0.05), radius: hover ? 9 : 4, y: 3)
         }.buttonStyle(PressStyle(scale: 0.975, hover: .none))
+            .offset(y: hover && !reduced ? -2 : 0)
             .onHover { hover = $0 }
             .studioAnimation(value: hover)
     }

@@ -59,7 +59,7 @@
                 if let scroll = view as? NSScrollView, !scroll.isHiddenOrHasHiddenAncestor {
                     let clip = scroll.contentView
                     let area = clip.convert(clip.bounds, to: nil)
-                    let header = CGPoint(x: window.frame.width - 145, y: window.frame.height - 111)
+                    let header = CGPoint(x: window.frame.width - 145, y: window.frame.height - 120)
                     if area.minX > window.frame.width / 2 && area.contains(header) { return area }
                 }
                 for child in view.subviews {
@@ -82,11 +82,11 @@
                 throw StudioError("找不到形状检查器的滚动区域")
             }
             let w = area.maxX
-            let grid = BubbleGridLayout(width: area.width - 32, count: studio.bubbleOrder.keys.count)
+            let grid = BubbleGridLayout(width: area.width - 40, count: studio.bubbleOrder.keys.count)
             print("形状面板可用宽度", area.width)
             func slot(_ i: Int) -> CGPoint {
                 let cell = grid.rect(i)
-                return CGPoint(x: area.minX + 16 + cell.midX, y: 130 + cell.midY)
+                return CGPoint(x: area.minX + 20 + cell.midX, y: 141 + cell.midY)
             }
             func drag(_ index: Int, to end: CGPoint, sample: Bool = false) async throws {
                 let start = slot(index)
@@ -99,7 +99,7 @@
                 try post(.leftMouseUp, end, in: window)
                 try await Task.sleep(for: .milliseconds(350))
             }
-            try await click(w - 57, 112)
+            try await click(w - 57, 120)
             try await capture("shapes-custom")
             try await click(slot(9).x, slot(9).y)
             try require(studio.publication == before, "自定义时点击不套用样式")
@@ -111,24 +111,24 @@
             let sorted = studio.bubbleOrder
             try await drag(1, to: CGPoint(x: w - 370, y: 274))
             try require(studio.bubbleOrder == sorted, "拖出取消")
-            try await click(w - 47, 111)
+            try await click(w - 47, 120)
             try await capture("shapes-sorted")
             try require(
                 studio.publication == before && studio.revision == revision && studio.selection == selected
                     && !studio.dirty,
                 "排序不应改动原稿或撤销记录")
             try require(BubbleShapeOrder(preferences: shapePreferences) == sorted, "本机排序持久化")
-            try await click(w - 57, 112)
+            try await click(w - 57, 120)
             try await drag(0, to: slot(17))
             try require(studio.bubbleOrder.keys[17] == "blob", "向下跨行")
-            try await click(w - 81, 111)
+            try await click(w - 81, 120)
             try require(studio.bubbleOrder == sorted, "取消排序还原原顺序")
-            try await click(w - 57, 112)
-            try await click(w - 73, 480)
+            try await click(w - 57, 120)
+            try await click(w - 73, 491)
             try require(!studio.bubbleOrder.isCustom, "恢复出厂顺序")
-            try await click(w - 81, 111)
+            try await click(w - 81, 120)
             try require(studio.bubbleOrder == sorted, "取消重置顺序")
-            try await click(w - 135, 111)
+            try await click(w - 135, 120)
             try await wait { window.attachedSheet != nil }
             try await capture("shapes-defaults")
             guard let settings = window.attachedSheet else { throw StudioError("无法打开默认气泡") }
@@ -147,7 +147,7 @@
             try await capture("shapes-created")
             studio.undo()
             try require(studio.publication == before, "新建气泡可单步撤销")
-            try await click(w - 135, 111)
+            try await click(w - 135, 120)
             try await wait { window.attachedSheet != nil }
             if let settings = window.attachedSheet {
                 try await click(252, settings.frame.height - 33, sheet: settings)

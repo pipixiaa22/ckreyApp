@@ -71,6 +71,12 @@
             let handle = canvas.handles(item)[0]
             canvas.mouseMoved(with: mouse(.mouseMoved, handle))
             try require(canvas.hoverControl == .corner(0), "角点悬停")
+            canvas.setZoom(90 / item.localRect.size.short)
+            for index in [1, 3, 5, 7] {
+                canvas.mouseMoved(with: mouse(.mouseMoved, canvas.handles(item)[index]))
+                try require(canvas.hoverControl == .edge(index) && canvas.hoverHighlight?.path != nil, "边中点悬停")
+                try require((canvas.hoverHighlight?.animation(forKey: "hover") != nil) == animated, "边中点减少动态效果")
+            }
             canvas.mouseExited(with: mouse(.mouseMoved, .zero))
             try require(canvas.hoverControl == nil, "角点悬停清理")
             canvas.setZoom(20 / item.localRect.size.short)
@@ -202,11 +208,11 @@
                 try rep.representation(using: .png, properties: [:])?.write(
                     to: studio.library.root.appendingPathComponent(name + ".png"))
             }
-            try click(248, 247)
+            try click(248, 260)
             try await sample("shapes-opening", after: 120)
             try await capture("shapes-open")
             guard studio.allBubbleShapes else { throw StudioError("展开样式失败") }
-            try click(248, 471)
+            try click(248, 484)
             try await sample("shapes-closing", after: 120)
             try await capture("shapes-closed")
             guard !studio.allBubbleShapes else { throw StudioError("收起样式失败") }

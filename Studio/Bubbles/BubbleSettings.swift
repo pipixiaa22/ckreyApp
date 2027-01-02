@@ -49,14 +49,13 @@ struct BubbleSettings: View {
                         }
                     }
                     HStack {
-                        Picker(
-                            "尾巴数量",
+                        StudioTabs(
+                            title: "尾巴数量", options: [1, 2, 3],
                             selection: Binding(
                                 get: { attributes.count },
-                                set: { count in change { $0.count = count } })
-                        ) {
-                            ForEach(1...3, id: \.self) { n in Text("\(n)").tag(n) }
-                        }.pickerStyle(.segmented).frame(width: 205)
+                                set: { count in change { $0.count = count } }),
+                            showsTitle: true
+                        ) { String($0) }.frame(width: 205)
                         Spacer()
                         ChoiceRow(
                             label: "方向",
@@ -69,7 +68,7 @@ struct BubbleSettings: View {
                     }.padding(.top, 5).disabled(attributes.tail == "none")
                 }.disabled(!supportsTail)
             }.padding(.horizontal, 2).padding(.bottom, 4)
-        }
+        }.studioScrollFade()
     }
 
     private var preview: some View {

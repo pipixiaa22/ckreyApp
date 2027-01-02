@@ -15,11 +15,21 @@ extension Checks {
 
         let area = CGRect(x: 0, y: 0, width: 500, height: 400)
         let box = CGRect(x: 16, y: 84, width: 60, height: 60)
-        let above = CanvasOverlays.frame(for: box, in: area, avoiding: [])
+        let bubble = Element(.bubble(Balloon.make(style: "oval", canvas: area)))
+        let width = CanvasOverlays.paletteWidth(for: bubble)
+        let above = CanvasOverlays.frame(for: box, width: width, in: area, avoiding: [])
         try check(above?.minX == 8 && above?.maxY == 70)
-        let below = CanvasOverlays.frame(for: box, in: area, avoiding: [CGPoint(x: 80, y: 55)])
+        let below = CanvasOverlays.frame(for: box, width: width, in: area, avoiding: [CGPoint(x: 80, y: 55)])
         try check(below?.minY == 158, "浮动工具条应避开尾尖")
-        try check(CanvasOverlays.frame(for: area, in: area, avoiding: []) == nil)
+        try check(CanvasOverlays.frame(for: area, width: width, in: area, avoiding: []) == nil)
+        let narrow = CGRect(x: 0, y: 0, width: 190, height: 220)
+        try check(CanvasOverlays.frame(for: box, width: width, in: narrow, avoiding: []) == nil)
+        for style in ["info", "text", "caption", "scrim"] {
+            let item = Element(.bubble(Balloon.make(style: style, canvas: area)))
+            let short = CanvasOverlays.paletteWidth(for: item)
+            try check(width - short == CanvasOverlays.buttonWidth + CanvasOverlays.spacing)
+            try check(CanvasOverlays.frame(for: box, width: short, in: narrow, avoiding: []) != nil)
+        }
 
         var haptics = SnapFeedback()
         let a = SnapGuide(vertical: true, coordinate: 10, adjustment: 1)

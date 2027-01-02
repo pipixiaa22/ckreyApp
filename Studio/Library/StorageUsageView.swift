@@ -36,7 +36,7 @@ struct StorageUsageView: View {
             }
             if !failure.isEmpty { Text(failure).font(.callout).foregroundStyle(.red) }
         }
-        .padding(15).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+        .studioPanel(padding: 15)
         .sheet(isPresented: $details) {
             if let report { StorageDetails(report: report) }
         }

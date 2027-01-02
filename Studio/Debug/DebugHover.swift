@@ -19,13 +19,19 @@
             for kind in 0..<3 {
                 func pixels(_ lift: CGFloat) throws -> Data {
                     let view = SampleArt(kind: kind, lift: lift).frame(width: 300, height: 126)
-                    guard let image = ImageRenderer(content: view).cgImage else {
+                    guard let image = ImageRenderer(content: view).cgImage,
+                        image.bitsPerComponent == 8, let bytes = image.dataProvider?.data else {
                         throw StudioError("首页插画无法渲染")
                     }
-                    return try image.encoded()
+                    return bytes as Data
                 }
                 let idle = try pixels(0)
-                guard try idle != pixels(1), try idle == pixels(0) else {
+                // Anti-aliased edges can round by one channel value between
+                // two identical renders. Apply the same bound in both directions.
+                func matchesIdle(_ bytes: Data) -> Bool {
+                    idle.count == bytes.count && zip(idle, bytes).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
+                }
+                guard try !matchesIdle(pixels(1)), try matchesIdle(pixels(0)) else {
                     throw StudioError("首页插画悬停或复位异常 · \(kind)")
                 }
             }

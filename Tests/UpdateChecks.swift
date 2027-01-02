@@ -15,6 +15,8 @@ extension Checks {
             """
         func release(_ body: String) throws -> StudioRelease { try StudioRelease.parse(Data(body.utf8)) }
         let new = try release(json)
+        let longNotes = String(repeating: "更新内容", count: 1100) + "最后一项"
+        try check(try release(json.replacingOccurrences(of: "新功能", with: longNotes)).notes == longNotes)
         try check(new.version == "1.5.1" && new.download?.lastPathComponent == "MangaStudio-1.5.1.dmg")
         try check(try release(json.replacingOccurrences(of: "github.com", with: "example.org")).download == nil)
         try check(try release(json.replacingOccurrences(of: ".dmg", with: ".zip")).download == nil)
@@ -43,7 +45,7 @@ extension Checks {
         try check(first != nil && updates.status == .checking)
         try check(updates.check(manual: false, now: start) == first)
         await first?.value
-        try check(updates.status == .available(new) && updates.notice == new)
+        try check(updates.status == .available(new) && updates.notice == new && updates.review == nil)
         updates.dismissNotice()
         let relaunched = SoftwareUpdates(defaults: defaults, installed: "1.5.1", fetch: { new })
         try check(relaunched.automatic)
@@ -53,7 +55,7 @@ extension Checks {
         try check(relaunched.status == .current && relaunched.notice == nil)
         relaunched.setAutomatic(false)
         await relaunched.check(manual: true)?.value
-        try check(relaunched.status == .current && !relaunched.automatic)
+        try check(relaunched.status == .current && !relaunched.automatic && relaunched.review == nil)
         let pending = SoftwareUpdates(defaults: defaults, installed: "1.5", fetch: { new })
         pending.setAutomatic(true)
         let task = pending.check(manual: false, now: start.addingTimeInterval(172802))
@@ -67,7 +69,37 @@ extension Checks {
         try check(offline.lastSuccess == before && !offline.automatic)
         try check(offline.remaining(at: Date().addingTimeInterval(7200)) > 0)
         try await updateRetry(new)
+        try await manualUpdateReview(new)
         print("✓ 软件更新 · 版本与链接、中文及分架构 DMG、去重、取消、断网退避、无正式版与跨启动间隔")
+    }
+
+    @MainActor private static func manualUpdateReview(_ release: StudioRelease) async throws {
+        let domain = "updates-manual-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(true, forKey: "softwareUpdates.automatic")
+        defaults.set(true, forKey: "softwareUpdates.installOnQuit")
+        let updates = SoftwareUpdates(defaults: defaults, installed: "1.5", prepare: { _, _, _ in
+            throw StudioError("尚未确认更新")
+        }, fetch: { release })
+        let joined = updates.check(manual: false)
+        try check(joined != nil && updates.check(manual: true) == joined)
+        await joined?.value
+        try check(updates.review == release && updates.notice == nil && updates.progress == .idle,
+            "手动检查接管后台请求后仍需确认")
+        updates.dismissReview()
+        try check(updates.review == nil && updates.progress == .idle && updates.installOnQuit && !updates.restartRequested)
+        await updates.check(manual: true)?.value
+        try check(updates.review == release && updates.progress == .idle)
+        updates.dismissReview()
+        let late = updates.check(manual: true)
+        updates.leaveSettings()
+        await late?.value
+        try check(updates.status == .idle && updates.review == nil, "离开检查页后不应弹出过期的窗口")
+        updates.setAutomatic(false)
+        await updates.check(manual: true)?.value
+        try check(updates.review == release && updates.progress == .idle && !updates.automatic)
+        print("✓ 手动检查等待确认、合并请求、取消和再次查看，长更新日志完整保留")
     }
 
     private static func updateDownloads() throws {

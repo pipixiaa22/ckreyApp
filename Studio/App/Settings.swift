@@ -25,6 +25,10 @@ struct StudioSettings: View {
     @State private var recording: ShortcutAction?
     @State private var conflict = ""
 
+    private var hasPendingSettings: Bool {
+        location != nil || bindings != studio.shortcuts || bubbles != studio.bubbleShelf
+    }
+
     init(studio: Studio, pane: SettingsPane) {
         self.studio = studio
         _pane = State(initialValue: pane)
@@ -57,7 +61,7 @@ struct StudioSettings: View {
                 }.frame(height: 28)
                 ZStack(alignment: .topLeading) {
                     switch pane {
-                    case .projects: ScrollView { storage.padding(.trailing, 4) }
+                    case .projects: ScrollView { storage.padding(.trailing, 4) }.studioScrollFade()
                     case .shortcuts: shortcutControls
                     case .updates:
                         UpdateSettings(updates: studio.updates, onRestart: restartForUpdate)
@@ -77,10 +81,17 @@ struct StudioSettings: View {
                         Button("恢复默认气泡") { bubbles.setCreation(BubbleCreation()) }
                             .disabled(!bubbles.hasDefault)
                     }
-                    Spacer()
-                    Button("取消") { studio.sheet = nil }.keyboardShortcut(.cancelAction)
-                    Button("保存设置") { studio.applySettings(bindings, location: location, bubbles: bubbles) }
-                        .keyboardShortcut(.defaultAction).disabled(recording != nil)
+                    if pane == .updates && !hasPendingSettings {
+                        Text("更新选项立即生效").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("完成") { studio.sheet = nil }.keyboardShortcut(.defaultAction)
+                            .onExitCommand { studio.sheet = nil }
+                    } else {
+                        Spacer()
+                        Button("取消") { studio.sheet = nil }.keyboardShortcut(.cancelAction)
+                        Button("保存设置") { studio.applySettings(bindings, location: location, bubbles: bubbles) }
+                            .keyboardShortcut(.defaultAction).disabled(recording != nil)
+                    }
                 }
             }.padding(.horizontal, 24).padding(.vertical, 20)
         }
@@ -96,10 +107,10 @@ struct StudioSettings: View {
     private func restartForUpdate() {
         guard case .settings = studio.sheet, pane == .updates, studio.busy == nil,
               studio.filmSession?.running != true else { return }
-        if location != nil || bindings != studio.shortcuts || bubbles != studio.bubbleShelf {
+        if hasPendingSettings {
             let alert = NSAlert()
             alert.messageText = "请先处理未保存的设置"
-            alert.informativeText = "保存或取消本次设置后，再打开软件更新，点击「重新启动并更新」。"
+            alert.informativeText = "保存或取消本次设置后，再打开软件更新，点击「查看更新」后重新启动。"
             alert.runModal()
             return
         }
@@ -181,18 +192,18 @@ struct StudioSettings: View {
                     .lineLimit(3).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
-                    Button("选择文件夹…", action: chooseLocation)
-                    Button("在访达中显示") { NSWorkspace.shared.open(studio.library.root) }
-                        .disabled(location != nil)
-                    Spacer()
                     if location != nil {
                         Button("撤销选择") { location = nil; storageError = "" }
                     } else if studio.library.root.path != Library.standardRoot.path {
                         Button("恢复默认位置") { selectLocation(Library.standardRoot) }
                     }
+                    Spacer()
+                    Button("在访达中显示") { NSWorkspace.shared.open(studio.library.root) }
+                        .disabled(location != nil)
+                    Button("选择文件夹…", action: chooseLocation)
                 }
             }
-            .padding(16).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+            .studioPanel(padding: 16)
             if let location {
                 Label(location.existing ? "切换到已有项目库" : "复制当前的 \(studio.projects.count) 个项目",
                     systemImage: location.existing ? "arrow.left.arrow.right" : "doc.on.doc")
@@ -241,7 +252,7 @@ struct StudioSettings: View {
                         shortcutRow(action)
                     }
                 }.padding(.horizontal, 4).padding(.vertical, 2)
-            }.id(group)
+            }.studioScrollFade().id(group)
             Text(conflict.isEmpty
                 ? (group == .file ? "项目与页面命令需要带 ⌘ 或 ⌃。" : "单键仅在画布上生效，编辑文字时可正常输入。")
                 : conflict)

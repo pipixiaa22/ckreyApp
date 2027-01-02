@@ -16,6 +16,15 @@ struct ResizeHandles {
         }
     }
 
+    // Center the capsule on the layer's origin so the hover scale keeps
+    // the midpoint fixed even for rotated or reflected selections.
+    static func edgePath(_ points: [CGPoint], at index: Int, outset: CGFloat = 0) -> CGPath {
+        let edge = points[(index + 1) % 8] - points[index - 1]
+        var transform = CGAffineTransform(rotationAngle: atan2(edge.y, edge.x))
+        let rect = CGRect(x: -5, y: -2.25, width: 10, height: 4.5).padded(outset)
+        return CGPath(roundedRect: rect, cornerWidth: rect.height / 2, cornerHeight: rect.height / 2, transform: &transform)
+    }
+
     func draw(_ c: CGContext, tint: CGColor, live: Bool) {
         let corners = CGMutablePath()
         for i in visible {
@@ -23,13 +32,9 @@ struct ResizeHandles {
             if i.isMultiple(of: 2) {
                 corners.addPath(.circle(point, 3.5))
             } else {
-                let edge = points[(i + 1) % 8] - points[i - 1]
                 c.saved {
                     c.translateBy(x: point.x, y: point.y)
-                    c.rotate(by: atan2(edge.y, edge.x))
-                    let rect = CGRect(x: -5, y: -2.25, width: 10, height: 4.5)
-                    c.paint(CGPath(roundedRect: rect, cornerWidth: 2.25, cornerHeight: 2.25, transform: nil),
-                        fill: NSColor.white.cgColor, stroke: tint, width: 1.1)
+                    c.paint(Self.edgePath(points, at: i), fill: NSColor.white.cgColor, stroke: tint, width: 1.1)
                 }
             }
         }
@@ -60,13 +65,13 @@ struct SnapFeedback {
 
 extension StudioCanvas {
     enum HoverControl: Equatable {
-        case corner(Int), tail(Int), curve(Int)
+        case corner(Int), edge(Int), tail(Int), curve(Int)
     }
 
     func showControl(_ control: Drag?) {
         let next: HoverControl?
         switch control {
-        case .resize(_, let i) where i.isMultiple(of: 2): next = .corner(i)
+        case .resize(_, let i): next = i.isMultiple(of: 2) ? .corner(i) : .edge(i)
         case .tail(_, let i): next = .tail(i)
         case .curve(_, _, let i): next = .curve(i)
         default: next = nil
@@ -76,34 +81,39 @@ extension StudioCanvas {
         hoverHighlight?.removeFromSuperlayer()
         hoverHighlight = nil
         guard let next, let item = studio.current, let layer = feedbackLayer else { return }
-        let point: CGPoint, color: CGColor, radius: CGFloat
+        let point: CGPoint, color: CGColor
+        let mark = CAShapeLayer()
         switch next {
         case .corner(let index):
             point = handles(item)[index]
             color = tint
-            radius = 3.5
+            mark.path = .circle(.zero, 3.5)
+            mark.shadowPath = .circle(.zero, 6.5)
+        case .edge(let index):
+            let points = handles(item)
+            point = points[index]
+            color = tint
+            mark.path = ResizeHandles.edgePath(points, at: index)
+            mark.shadowPath = ResizeHandles.edgePath(points, at: index, outset: 3)
         case .tail(let index):
             point = screen(item.bubble.tips[index].applying(item.pose.transform))
             color = NSColor.systemOrange.cgColor
-            radius = 7
         case .curve(let index):
             guard let curve = item.bubble.bezier(at: studio.activeTail) else { return }
             point = screen((index == 0 ? curve.first : curve.second).applying(item.pose.transform))
             color = NSColor.systemBlue.cgColor
-            radius = 7
         }
-        let mark = CAShapeLayer()
         mark.position = point
-        mark.path = .circle(.zero, radius)
         mark.strokeColor = color
         mark.lineWidth = 1.25
         mark.fillColor = NSColor.white.cgColor
-        mark.shadowPath = .circle(.zero, radius + 3)
         mark.shadowOpacity = 0.24
         mark.shadowColor = color
         mark.shadowOffset = .zero
         mark.shadowRadius = 1.5
-        if radius == 7 {
+        if mark.path == nil {
+            mark.path = .circle(.zero, 7)
+            mark.shadowPath = .circle(.zero, 10)
             let core = CAShapeLayer()
             core.path = .circle(.zero, 3.5)
             core.fillColor = color
@@ -126,7 +136,7 @@ extension StudioCanvas {
     // sprite hands back its dirty rect. No per-frame SwiftUI or document updates.
     func presentBubble(_ item: Element) {
         finishEntrance()
-        guard !reducedMotion, let window, let host = feedbackLayer,
+        guard !reducedMotion, textLayer == nil, let window, let host = feedbackLayer,
             studio.doc.layers.last?.id == item.id, !studio.loadingPage else { return }
         let area = screen(item.visualBounds).intersection(artwork).intersection(bounds).integral
         let retina = window.backingScaleFactor

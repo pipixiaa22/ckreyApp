@@ -43,8 +43,8 @@ extension View {
         modifier(WorkspaceEntrance(offset: CGSize(width: x, height: y), scale: scale, delay: delay))
     }
 
-    func studioScrollFade() -> some View {
-        modifier(ScrollFade())
+    func studioScrollFade<Surface: ShapeStyle>(edgeColor: Surface = Color(nsColor: .windowBackgroundColor)) -> some View {
+        modifier(ScrollFade(surface: edgeColor))
     }
 
     func studioAnimation<V: Equatable>(_ animation: Animation = StudioMotion.highlight, value: V) -> some View {
@@ -111,7 +111,8 @@ private struct WorkspaceEntrance: ViewModifier {
     }
 }
 
-private struct ScrollFade: ViewModifier {
+private struct ScrollFade<Surface: ShapeStyle>: ViewModifier {
+    let surface: Surface
     @State private var edges: Edge.Set = []
 
     func body(content: Content) -> some View {
@@ -133,9 +134,9 @@ private struct ScrollFade: ViewModifier {
     }
 
     private func fade(_ edge: Edge.Set, height: CGFloat, from: UnitPoint, to: UnitPoint) -> some View {
-        let background = Color(nsColor: .windowBackgroundColor)
-        return LinearGradient(colors: [background, background.opacity(0)], startPoint: from, endPoint: to)
+        Rectangle().fill(surface)
             .frame(height: height)
+            .mask(LinearGradient(colors: [.white, .clear], startPoint: from, endPoint: to))
             .opacity(edges.contains(edge) ? 1 : 0)
             .studioAnimation(value: edges.contains(edge))
             .allowsHitTesting(false).accessibilityHidden(true)

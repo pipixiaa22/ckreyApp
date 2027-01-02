@@ -22,7 +22,7 @@ struct ReleaseVersion: Comparable {
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.numbers.lexicographicallyPrecedes(rhs.numbers) }
 }
 
-struct StudioRelease: Equatable {
+struct StudioRelease: Equatable, Identifiable {
     static let repository = "pipixiaa22/ckreyApp"
     static let homepage = URL(string: "https://github.com/\(repository)")!
     static let help = URL(string: "#readme", relativeTo: homepage)!.absoluteURL
@@ -31,6 +31,7 @@ struct StudioRelease: Equatable {
     static let endpoint = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
 
     let version: String
+    var id: String { version }
     let page: URL
     let download: URL?
     let size: Int64?
@@ -80,7 +81,7 @@ struct StudioRelease: Equatable {
         let image = preferredImage(images, architecture: architecture)
         return Self(
             version: version, page: releases.appending(path: "tag/\(tag)"), download: image?.browser_download_url,
-            size: image?.size, notes: String((item.body ?? "").prefix(4000)))
+            size: image?.size, notes: (item.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func preferredImage(_ images: [Response.Asset], architecture: Architecture) -> Response.Asset? {
@@ -178,6 +179,7 @@ struct StudioRelease: Equatable {
     @Published private(set) var lastSuccess: Date?
     @Published private(set) var status = Status.idle
     @Published private(set) var notice: StudioRelease?
+    @Published private(set) var review: StudioRelease?
 
     init(defaults: UserDefaults,
          installed: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
@@ -216,7 +218,7 @@ struct StudioRelease: Equatable {
         if enabled {
             setAutomatic(true)
             if case .available(let release) = status { download(release) }
-            else if status == .idle { check(manual: true) }
+            else if status == .idle { check(manual: false, bypassInterval: true) }
         } else if !restartRequested {
             cancelDownload()
         }
@@ -225,6 +227,7 @@ struct StudioRelease: Equatable {
     func download(_ release: StudioRelease) {
         guard case .available(let latest) = status, latest == release,
               !progress.active, transfer == nil else { return }
+        dismissReview()
         dismissNotice()
         progress = .preparing
         let id = UUID()
@@ -307,6 +310,25 @@ struct StudioRelease: Equatable {
 
     func dismissNotice() { notice = nil }
 
+    func showReview() {
+        guard case .available(let release) = status, !progress.active || progress == .ready else { return }
+        dismissNotice()
+        review = release
+    }
+
+    func dismissReview() { review = nil }
+
+    // A late result must not open a sheet on the next visit or prevent
+    // the daily check. Existing downloads and background checks continue.
+    func leaveSettings() {
+        dismissReview()
+        guard request != nil, !background else { return }
+        generation += 1
+        request?.cancel()
+        request = nil
+        status = .idle
+    }
+
     func remaining(at now: Date) -> TimeInterval {
         func delay(_ key: String, _ interval: TimeInterval) -> TimeInterval {
             guard let date = defaults.object(forKey: key) as? Date, date <= now else { return 0 }
@@ -329,13 +351,17 @@ struct StudioRelease: Equatable {
     }
 
     @discardableResult
-    func check(manual: Bool, now: Date = Date()) -> Task<Void, Never>? {
-        guard !progress.active else { return nil }
+    func check(manual: Bool, now: Date = Date(), bypassInterval: Bool = false) -> Task<Void, Never>? {
+        guard !progress.active else {
+            if manual && progress == .ready { showReview() }
+            return nil
+        }
+        guard review == nil else { return nil }
         if let request {
             if manual { background = false }
             return request
         }
-        guard manual || (automatic && remaining(at: now) == 0) else { return nil }
+        guard manual || (automatic && (bypassInterval || remaining(at: now) == 0)) else { return nil }
         guard let current = ReleaseVersion(installed) else {
             status = .failed("无法识别本机版本，请前往 GitHub 查看。")
             return nil
@@ -361,8 +387,11 @@ struct StudioRelease: Equatable {
                 }
                 if let latest = ReleaseVersion(release.version), current < latest {
                     status = .available(release)
-                    if installOnQuit { download(release) }
-                    else if background && automatic { notice = release }
+                    // A manual check can join a pending background request.
+                    // Honor that intent before starting any automatic transfer.
+                    if !background { showReview() }
+                    else if installOnQuit { download(release) }
+                    else if automatic { notice = release }
                 } else {
                     status = .current
                 }

@@ -25,8 +25,12 @@ elif [[ "${1:-}" == "--recovery" ]]; then
     if [[ "$phase" == interrupt ]]; then test -s "$dir/page.txt"; else test "$(cat "$dir/$phase.txt")" = ok; fi
   done
   exit 0
-elif [[ "${1:-}" == "--updates" ]]; then
+elif [[ "${1:-}" == "--updates" || "${1:-}" == "--update-preview" ]]; then
   export MANGA_STUDIO_UPDATES_CHECK=1
+  if [[ "${1:-}" == "--update-preview" ]]; then
+    export MANGA_UPDATE_PREVIEW=1
+    export MANGA_STUDIO_INPUT_CHECK=1
+  fi
 elif [[ "${1:-}" == "--shapes" ]]; then
   mkdir -p "$dir/fixtures"
   cp "Examples/望潮岬 · 十二页漫画.sbe" "$dir/fixtures/workflow.sbe"

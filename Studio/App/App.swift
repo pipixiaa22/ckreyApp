@@ -47,16 +47,20 @@ struct MangaStudioApp: App {
                 library = try Self.configuredLibrary()
             }
             var preferences = UserDefaults.standard
+            var updates: SoftwareUpdates?
             #if DEBUG
                 if override != nil, ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] != nil {
                     preferences = UserDefaults(suiteName: DebugTour.recoveryDomain)!
                 } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                     preferences = UserDefaults(suiteName: DebugTour.updateDomain)!
+                    if ProcessInfo.processInfo.environment["MANGA_UPDATE_PREVIEW"] == "1" {
+                        updates = DebugTour.updateFixture(preferences)
+                    }
                 } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_SHAPE_CHECK"] == "1" {
                     preferences = DebugTour.shapePreferences
                 }
             #endif
-            _studio = State(initialValue: Studio(library: library, preferences: preferences))
+            _studio = State(initialValue: Studio(library: library, preferences: preferences, updates: updates))
         } catch {
             let alert = NSAlert(error: error)
             alert.informativeText = "无法打开本地项目库，请检查存储空间和读写权限。\(error.localizedDescription)"
@@ -232,7 +236,7 @@ struct StudioRoot: View {
                 UpdateNotice(
                     updates: studio.updates,
                     canShowNotice: studio.sheet == nil && studio.busy == nil && !studio.showingFilm && studio.warning == nil,
-                    onOpenUpdates: { [studio] in studio.showSettings(.updates) })
+                    onOpenUpdates: { [studio] in studio.showUpdateSettings(checkNow: false) })
             }
         }
         .task {
@@ -342,8 +346,7 @@ struct StudioCommands: Commands {
         CommandGroup(replacing: .appInfo) {
             Button("关于漫格") { studio.sheet = .about }.disabled(unavailable)
             Button("检查更新…") {
-                studio.showSettings(.updates)
-                studio.updates.check(manual: true)
+                studio.showUpdateSettings(checkNow: true)
             }.disabled(unavailable || (studio.showingFilm && studio.filmSession?.panel != nil))
         }
         CommandGroup(replacing: .appSettings) {

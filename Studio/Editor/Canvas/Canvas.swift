@@ -291,7 +291,13 @@ private final class CanvasGuides: NSView {
     var textView: StudioTextView?
     var textLayer: UUID? {
         didSet {
-            if textLayer != oldValue { showControl(nil); redrawGuides(); refreshOverlays() }
+            guard textLayer != oldValue else { return }
+            // The snapshot includes the original text. Hand it back before
+            // the inline editor draws a caret, selection or marked text.
+            if textLayer != nil { finishEntrance() }
+            showControl(nil)
+            redrawGuides()
+            refreshOverlays()
         }
     }
     var textLobe = 0

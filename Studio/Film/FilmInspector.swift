@@ -30,7 +30,7 @@ struct FilmInspector: View {
                         }
                     }.padding(10)
                 }
-                .studioScrollFade()
+                .studioScrollFade(edgeColor: .background)
                 .onChange(of: work.cueID) { _, id in
                     if let id {
                         withAnimation(reduced ? nil : StudioMotion.change) { proxy.scrollTo(id) }
@@ -222,16 +222,14 @@ struct FilmInspector: View {
                 Text(failure).font(.callout).foregroundStyle(.red)
                 Button("重新检查本句…") { work.requestJobs(ids: [cue.id], newVersion: true) }
             }
-            Picker(
-                "出现",
+            StudioTabs(
+                title: "出现", options: FilmDisplay.allCases,
                 selection: Binding(
                     get: { cue.display },
                     set: { display in
                         work.editCue(cue.id, "显字方式") { $0.display = display }
-                    })
-            ) {
-                ForEach(FilmDisplay.allCases, id: \.self) { Text($0.rawValue) }
-            }.pickerStyle(.segmented)
+                    }), showsTitle: true
+            ) { $0.rawValue }
             FilmEntranceControls(work: work, cue: cue)
             HStack {
                 Toggle(

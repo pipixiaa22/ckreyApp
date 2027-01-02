@@ -317,7 +317,7 @@ struct Inspector: View {
                             }
                         }
                     }.padding(.bottom, 16)
-                }.studioScrollFade()
+                }.studioScrollFade(edgeColor: .bar)
             }
             .studioButtons(.automatic)
             .id(displayed)

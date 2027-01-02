@@ -33,10 +33,9 @@ struct DialoguePanel: View {
             }.padding(.horizontal, 14).frame(height: 41)
             Divider()
             if !studio.pendingLines.isEmpty {
-                Picker("对白列表", selection: $showPending) {
-                    Text("全文").tag(false)
-                    Text("待插入 \(studio.pendingLines.count)").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.top, 10)
+                StudioTabs(title: "对白列表", options: [false, true], selection: $showPending) {
+                    $0 ? "待插入 \(studio.pendingLines.count)" : "全文"
+                }.padding(.horizontal, 12).padding(.top, 10)
             }
             if showPending && !studio.pendingLines.isEmpty {
                 pending
@@ -138,7 +137,9 @@ struct DialoguePanel: View {
                             }.buttonStyle(PressStyle(scale: 0.985)).id(match.id)
                         }
                     }.padding(6)
-                }.onChange(of: cursor) { _, id in if let id { scroll.scrollTo(id, anchor: .center) } }
+                }
+                .studioScrollFade(edgeColor: .bar)
+                .onChange(of: cursor) { _, id in if let id { scroll.scrollTo(id, anchor: .center) } }
             }
         }
     }
@@ -231,7 +232,7 @@ struct DialoguePanel: View {
                         Divider()
                     }
                 }
-            }
+            }.studioScrollFade(edgeColor: .bar)
         }.padding(12)
     }
     private func insert(_ line: DialogueLine, new: Bool) {

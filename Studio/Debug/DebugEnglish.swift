@@ -119,6 +119,16 @@ extension DebugTour {
             else { throw StudioError("英文成品与英文快照不一致") }
         }
         print("✓ 英文版核对、指定页 PNG、原稿及版本不变")
+        // Keep the editor and platform screenshots on the same four-page sample.
+        studio.goToPage(2)
+        for _ in 0..<300 where studio.loadingPage { try await Task.sleep(for: .milliseconds(20)) }
+        if let twin = studio.doc.layers.first(where: { $0.kind == .bubble && $0.bubble.lobeCount == 2 }) {
+            studio.select(.layer(twin.id))
+            studio.tab(.type)
+            try await capture("editor-type")
+            studio.tab(.object)
+            try await capture("editor-shape")
+        }
     }
 }
 #endif

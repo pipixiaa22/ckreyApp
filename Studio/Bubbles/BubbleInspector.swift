@@ -231,7 +231,7 @@ struct TypeInspector: View {
                 TintRow("文字颜色", studio.field(\.bubble.text_color, "#000000"))
             }
             FitControls(studio: studio, layer: e)
-            DisclosureGroup("更多排版选项") {
+            DisclosureGroup {
                 VStack(spacing: 12) {
                     TintRow("文字描边", studio.field(\.bubble.outline, "#000000"))
                     ValueRow(
@@ -261,7 +261,11 @@ struct TypeInspector: View {
                             set: { on in studio.editBubble { $0.capitalization = on ? 1 : 0 } })
                     ).studioHover()
                 }.padding(.top, 10)
-            }.padding(16)
+            } label: {
+                Text("更多排版选项").font(.subheadline.weight(.semibold))
+            }
+            .studioPanel()
+            .padding(.horizontal, 10).padding(.top, 8)
             if b.style == "text" {
                 SectionBox("文字样式") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
@@ -400,9 +404,9 @@ private struct CurveInspector: View {
             Text("尾巴 \(index + 1) / \(balloon.tail_count)").font(.callout.weight(.medium))
             Spacer()
             if balloon.tail_count > 1 {
-                Picker("尾巴", selection: $studio.activeTail) {
-                    ForEach(0..<balloon.tail_count, id: \.self) { Text("\($0 + 1)").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 116)
+                StudioTabs(title: "尾巴", options: Array(0..<balloon.tail_count), selection: $studio.activeTail) {
+                    String($0 + 1)
+                }.frame(width: 116)
             }
         }
         HStack(spacing: 4) {

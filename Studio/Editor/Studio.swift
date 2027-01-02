@@ -430,10 +430,10 @@ enum Destination: Equatable {
     @ObservationIgnored private var autoTimer: Timer?
     @ObservationIgnored private var lastFailure = Date.distantPast
 
-    init(library: Library, preferences: UserDefaults = .standard) {
+    init(library: Library, preferences: UserDefaults = .standard, updates: SoftwareUpdates? = nil) {
         catalog = LibraryState(library)
         self.preferences = preferences
-        updates = SoftwareUpdates(defaults: preferences)
+        self.updates = updates ?? SoftwareUpdates(defaults: preferences)
         bubbleOrder = BubbleShapeOrder(preferences: preferences)
         bubbleShelf = BubbleShelf.load(preferences)
         shortcuts = Shortcuts(preferences: preferences)
@@ -646,6 +646,12 @@ enum Destination: Equatable {
             self.status = "已将“\(item.name)”移到“\(name)”"
         }
     }
+    func showUpdateSettings(checkNow: Bool) {
+        showSettings(.updates)
+        guard case .settings(.updates) = sheet else { return }
+        if checkNow { updates.check(manual: true) } else { updates.showReview() }
+    }
+
     func showSettings(_ pane: SettingsPane = .projects) {
         guard busy == nil, catalogTask == nil else { return }
         player.stop()

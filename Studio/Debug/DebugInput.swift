@@ -132,7 +132,7 @@
                 studio.undo()
                 guard studio.doc == baseline else { throw StudioError(name + "未合并为一次撤销") }
             }
-            try await scrub("不透明度", y: 653, dx: -16) { studio.current?.pose.opacity == 0.96 }
+            try await scrub("不透明度", y: 666, dx: -16) { studio.current?.pose.opacity == 0.96 }
             studio.tab(.type)
             let sizeBefore = studio.current?.bubble.font_pt ?? 0
             try await scrub("字号", y: 294, dx: 16, flags: .shift) { studio.current?.bubble.font_pt == sizeBefore + 20 }
@@ -157,7 +157,8 @@
                 try await expect("气泡、信息框和文字") { studio.doc.layers.count == before + 1 }
                 if i > 0 {
                     try await expect("画布文字焦点") {
-                        canvas.textLayer == studio.current?.id && studio.current?.bubble.style == (i == 1 ? "info" : "text")
+                        canvas.textLayer == studio.current?.id && canvas.entrance == nil
+                            && studio.current?.bubble.style == (i == 1 ? "info" : "text")
                     }
                 }
                 try await Task.sleep(for: .milliseconds(65))

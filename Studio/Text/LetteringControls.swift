@@ -16,8 +16,8 @@ struct TextContentControls: View {
         let target = studio.textTarget(lobe)
         SectionBox(b.lobeCount == 0 ? "文字" : "文字 · 第 \(lobe + 1) 联 / 共 \(b.lobeCount) 联") {
             if b.lobeCount > 0 {
-                Picker(
-                    "编辑分联",
+                StudioTabs(
+                    title: "编辑分联", options: Array(0..<b.lobeCount),
                     selection: Binding(
                         get: { lobe },
                         set: { index in
@@ -27,9 +27,7 @@ struct TextContentControls: View {
                                 studio.setTextSelection(next, range: NSRange(location: 0, length: 0))
                             }
                         })
-                ) {
-                    ForEach(0..<b.lobeCount, id: \.self) { Text("第 \($0+1) 联").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented)
+                ) { "第 \($0+1) 联" }
             }
             LetterField(studio: studio, target: target, value: b.string(lobe))
                 .id(target)

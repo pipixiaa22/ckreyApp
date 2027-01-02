@@ -6,6 +6,15 @@ import SwiftUI
     static let bottom: CGFloat = 12
     static let height: CGFloat = 30
     static let clearance = bottom + height + 6
+    static let buttonWidth: CGFloat = 26
+    static let spacing: CGFloat = 3
+    static let inset: CGFloat = 10
+
+    static func paletteWidth(for item: Element) -> CGFloat {
+        let count: CGFloat = item.kind == .bubble && !item.bubble.tailed ? 5 : 6
+        return count * buttonWidth + (count - 1) * spacing + 2 * inset
+    }
+
     struct Placement: Equatable {
         let page: UUID
         let id: UUID
@@ -14,9 +23,9 @@ import SwiftUI
     var palette: Placement?
     var hideZoom = false
 
-    static func frame(for box: CGRect, in bounds: CGRect, avoiding controls: [CGPoint]) -> CGRect? {
+    static func frame(for box: CGRect, width: CGFloat, in bounds: CGRect, avoiding controls: [CGPoint]) -> CGRect? {
         let viewport = bounds.insetBy(dx: 8, dy: 8)
-        let size = CGSize(width: 192, height: height)
+        let size = CGSize(width: width, height: height)
         guard viewport.width >= size.width, box.intersects(viewport) else { return nil }
         let x = (box.midX - size.width / 2).bounded(viewport.minX, viewport.maxX - size.width)
         let y = (box.midY - size.height / 2).bounded(viewport.minY, max(viewport.minY, viewport.maxY - size.height))
@@ -56,7 +65,8 @@ extension StudioCanvas {
             controls += [page.divider.left, page.divider.mid, page.divider.right].map { screen($0) }
         }
         let viewport = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - CanvasOverlays.clearance))
-        if let frame = CanvasOverlays.frame(for: screen(item.bounds), in: viewport, avoiding: controls) {
+        if let frame = CanvasOverlays.frame(for: screen(item.bounds), width: CanvasOverlays.paletteWidth(for: item),
+            in: viewport, avoiding: controls) {
             next = .init(page: studio.currentPage.id, id: id, frame: frame)
         }
     }
@@ -64,7 +74,7 @@ extension StudioCanvas {
 
 extension View {
     func canvasCapsule() -> some View {
-        padding(.horizontal, 10)
+        padding(.horizontal, CanvasOverlays.inset)
             .frame(height: CanvasOverlays.height)
             .background {
                 Capsule().fill(.regularMaterial)
@@ -109,7 +119,7 @@ private struct PaletteButtons: View {
     }
 
     private func icon(_ symbol: String) -> some View {
-        Image(systemName: symbol).frame(width: 26, height: 24).contentShape(Rectangle())
+        Image(systemName: symbol).frame(width: CanvasOverlays.buttonWidth, height: 24).contentShape(Rectangle())
     }
 
     private func action(_ title: String, _ symbol: String, role: ButtonRole? = nil,
@@ -119,7 +129,7 @@ private struct PaletteButtons: View {
     }
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: CanvasOverlays.spacing) {
             if case .bubble(let bubble) = item.content {
                 Button { shapes.toggle() } label: { icon("bubble.left") }
                     .help("更改形状").accessibilityLabel("更改形状")

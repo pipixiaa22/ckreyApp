@@ -6,6 +6,59 @@
         static let updateDomain = "MangaStudio.updates." + UUID().uuidString
         static var active = false
 
+        static func updateFixture(_ defaults: UserDefaults) -> SoftwareUpdates {
+            defaults.set(true, forKey: "softwareUpdates.automatic")
+            defaults.set(true, forKey: "softwareUpdates.installOnQuit")
+            let release = StudioRelease(version: "1.5.7", page: StudioRelease.releases, download: nil,
+                size: 43_832_797, notes: """
+                ### 漫画编辑
+                - 形状选择和更多排版选项采用统一的卡片布局。
+                - 鼠标移到选框的边中点时，手柄会高亮显示。
+                ### 软件更新
+                - 手动检查时，先查看更新日志，再决定是否更新。
+                - 更新选项与操作按钮靠右对齐。
+                ### 其他改进
+                - 改善浅色模式下侧栏的滚动渐隐效果。
+                - 修复新建气泡后立即输入文字时可能出现的重影。
+                """)
+            return SoftwareUpdates(defaults: defaults, prepare: { _, _, report in
+                report(.downloading(12_000_000, 43_832_797))
+                try await Task.sleep(for: .seconds(30))
+                throw StudioError("模拟下载超时")
+            }, fetch: { release })
+        }
+
+        private static func checkUpdateReview(_ window: NSWindow, _ studio: Studio,
+                                              capture: (String) async throws -> Void) async throws {
+            guard let settings = window.attachedSheet else { throw StudioError("未显示软件更新设置") }
+            try await pointer(settings, from: CGPoint(x: 660, y: settings.frame.height - 173))
+            try await capture("update-review")
+            let updates = studio.updates
+            guard let review = settings.attachedSheet, updates.review?.version == "1.5.7",
+                updates.progress == .idle else { throw StudioError("手动检查应等待用户确认") }
+            try await pointer(review, from: CGPoint(x: review.frame.width - 120, y: 34))
+            try await capture("update-cancelled")
+            guard settings.attachedSheet == nil, updates.review == nil, updates.progress == .idle,
+                updates.installOnQuit, !updates.restartRequested else { throw StudioError("取消更新后状态错误") }
+            try await pointer(settings, from: CGPoint(x: 665, y: settings.frame.height - 173))
+            guard let confirm = settings.attachedSheet else { throw StudioError("未能重新打开更新日志") }
+            try await pointer(confirm, from: CGPoint(x: confirm.frame.width - 50, y: 34))
+            try await capture("update-downloading")
+            guard case .downloading = updates.progress else { throw StudioError("确认更新未启动下载") }
+            updates.cancelDownload()
+            guard updates.progress == .idle, !updates.restartRequested else { throw StudioError("无法取消下载") }
+            studio.sheet = nil
+            for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
+            // The menu command starts its check before Settings has appeared.
+            studio.showUpdateSettings(checkNow: true)
+            try await Task.sleep(for: .milliseconds(700))
+            guard window.attachedSheet?.attachedSheet != nil, updates.review?.version == "1.5.7",
+                updates.progress == .idle else { throw StudioError("菜单检查更新未显示新版确认窗口") }
+            updates.dismissReview()
+            try await Task.sleep(for: .milliseconds(300))
+            print("✓ 模拟新版 · 自动下载已开启，手动检查仍先确认，取消、重新查看、下载和取消下载")
+        }
+
         // Return from the current main-actor job before AppKit spins its
         // termination run loop. Otherwise the shutdown task cannot resume.
         private static func finishTour() {
@@ -55,10 +108,16 @@
                     }
                     if ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                         defer { UserDefaults.standard.removePersistentDomain(forName: updateDomain) }
+                        if StudioMotion.testReduced { NSApp.appearance = NSAppearance(named: .aqua) }
                         studio.showSettings(.updates)
                         try await capture("updates")
-                        await studio.updates.check(manual: true)?.value
-                        try await capture("updates-result")
+                        if ProcessInfo.processInfo.environment["MANGA_UPDATE_PREVIEW"] == "1" {
+                            try await checkUpdateReview(window, studio, capture: capture)
+                        } else {
+                            await studio.updates.check(manual: true)?.value
+                            try await capture("updates-result")
+                            studio.updates.dismissReview()
+                        }
                         studio.sheet = nil
                         for _ in 0..<100 where window.attachedSheet != nil {
                             try await Task.sleep(for: .milliseconds(20))

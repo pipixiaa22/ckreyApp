@@ -20,9 +20,10 @@ struct BubbleShapePicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Text(arrangement != nil ? "排列形状" : (studio.current == nil ? "添加气泡" : "气泡形状")).font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(arrangement != nil ? "排列形状" : (studio.current == nil ? "添加气泡" : "气泡形状"))
+                    .font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if let arrangement {
                     Button("取消") {
@@ -59,11 +60,10 @@ struct BubbleShapePicker: View {
                 choices
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, 9)
+        .studioPanel(padding: 10)
+        .padding(.horizontal, 10).padding(.top, 8)
         .onChange(of: studio.currentPage.id) { _, _ in arrangement = nil }
         .onChange(of: studio.selection) { _, _ in arrangement = nil }
-        Divider()
     }
 
     @ViewBuilder private var choices: some View {

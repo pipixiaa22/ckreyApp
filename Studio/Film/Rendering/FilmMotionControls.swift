@@ -108,11 +108,10 @@ struct FilmEntranceControls: View {
 
     var body: some View {
         if cue.target != nil && cue.display != .always {
-            Picker("入场", selection: Binding(get: { cue.entrance ?? .fade }, set: { value in
+            StudioTabs(title: "入场", options: FilmEntrance.allCases, selection: Binding(get: { cue.entrance ?? .fade }, set: { value in
                 work.editCue(cue.id, "调整气泡入场") { $0.entrance = value == .fade ? nil : value }
-            })) {
-                ForEach(FilmEntrance.allCases, id: \.self) { Text($0.rawValue) }
-            }.pickerStyle(.segmented).help("使用镜头设置中的框淡入时长，双联气泡共用首次入场")
+            }), showsTitle: true) { $0.rawValue }
+                .help("使用镜头设置中的框淡入时长，双联气泡共用首次入场")
             if cue.display == .letters {
                 HStack {
                     Toggle("卡拉 OK 高亮", isOn: Binding(get: { cue.karaoke != nil }, set: { enabled in
