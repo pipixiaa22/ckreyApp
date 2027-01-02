@@ -6,6 +6,7 @@
 - 通过 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh` 及其 `--input`、`--guide`、`--post`、`--navigation` 检查。画布注入 AppKit 事件，连续调整三次大小和两次字号，分别一次撤销并重做。检查触控板小增量累积、惯性停止、图片选择下的原始缩放。原生测试覆盖双联、锁定、多选、旧快捷键迁移、滚轮组合交换与偏好重读。未做实体滚轮手感、Intel 或 macOS 15 真机测试。
 - 本版同时包含下方的主窗口、首次引导、图文封面和快手定时修复。浏览器扩展为 0.7.0。运行 `python3 Tests/startup.py` 五轮，首帧中位数 304.24 ms，最慢 676.79 ms。
 - `Scripts/package.sh --built`、`Scripts/sign-update.swift` 和隔离 `--install-fixture` 通过。已核对双架构、应用签名、DMG、更新签名、启动失败回滚及原位替换后重启。镜像 44,943,301 字节，SHA-256 为 `db8dc785162bf43bd72714eac2417fffa6f6e944f6f1a84197123ec4f507c02e`。
+- [GitHub 正式版 v1.5.8](https://github.com/pipixiaa22/ckreyApp/releases/tag/v1.5.8) 对应提交 `37e5180`，已核对中文说明、最新正式版标记和两个附件的 SHA-256。发布后运行 `Scripts/ui-test.sh --updates` 与 `.build/checks "$(mktemp -d "$PWD/.build/install.XXXXXXXX")" --install-fixture --online`，公开下载 44,943,301 字节，验证签名、模拟失败回滚、原位替换和隔离重启均通过。
 
 ## 新手引导 · 主窗口聚焦与设置重看（2027 年 1 月 2 日）
 
