@@ -25,6 +25,7 @@ struct EditorView: View {
                     // Reserve the final width once. Only the rail animates,
                     // avoiding a new canvas fit and bitmap on every frame.
                     .frame(width: compact ? 56 : 112, alignment: .leading)
+                    .studioEntrance(x: -10, delay: 0.03)
                     .zIndex(1)
                 Divider()
                 VStack(spacing: 0) {
@@ -59,7 +60,7 @@ struct EditorView: View {
                         } else if studio.doc.isEmpty {
                             EmptyEditor(studio: studio)
                         }
-                    }
+                    }.studioEntrance(scale: 0.975)
                     if studio.publication.multi {
                         Divider()
                         PageStrip(studio: studio)
@@ -86,6 +87,7 @@ struct EditorView: View {
                 .studioAnimation(StudioMotion.change, value: studio.showInspector)
                 .allowsHitTesting(studio.showInspector)
                 .frame(width: studio.showInspector ? 306 : 0, alignment: .trailing)
+                .studioEntrance(x: 10, delay: 0.06)
             }
             if hasVideo {
                 Divider()

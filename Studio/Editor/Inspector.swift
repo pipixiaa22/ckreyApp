@@ -69,7 +69,6 @@ extension Binding where Value == CGFloat {
 }
 
 struct SectionBox<Content: View>: View {
-    @Environment(\.colorScheme) private var scheme
     let title: String
     @ViewBuilder let content: () -> Content
     let compact: Bool
@@ -79,18 +78,11 @@ struct SectionBox<Content: View>: View {
         self.content = content
     }
     var body: some View {
-        let dark = scheme == .dark
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(compact ? 10 : 12)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(dark ? Color.white.opacity(0.045) : Color.primary.opacity(0.035))
-                .strokeBorder(dark ? Color.white.opacity(0.07) : Color.primary.opacity(0.06), lineWidth: 0.75)
-        }
+        .studioPanel(padding: compact ? 10 : 12)
         .padding(.horizontal, 10).padding(.top, 8)
     }
 }

@@ -184,6 +184,24 @@
                 return
             }
             try await capture("film-stage")
+            // Read only the preview area, excluding the button and inspector.
+            // Switching editor numbers must not modify the movie or its clock.
+            func stagePixels(_ name: String) throws -> Data {
+                let image = try Raster.load(root.appendingPathComponent(name + ".png"))
+                let scale = CGFloat(image.width) / window.frame.width
+                let area = CGRect(x: 300, y: 160, width: 280, height: 420)
+                    .applying(.init(scaleX: scale, y: scale))
+                guard let stage = image.cropping(to: area) else { throw StudioError("缺少视频画幅") }
+                return try stage.encoded()
+            }
+            let numbers = CGPoint(x: 44, y: window.frame.height - 126)
+            let playhead = work.player.head
+            try await pointer(window, from: numbers)
+            try await capture("film-hidden-numbers")
+            try require(try stagePixels("film-stage") != stagePixels("film-hidden-numbers"), "显示编号开关")
+            try await pointer(window, from: numbers)
+            try require(studio.publication == original && !studio.dirty && work.player.head == playhead,
+                "编号开关影响漫画或播放位置")
             try await pointer(window, from: CGPoint(x: 365, y: 82))
             try require(work.sceneID == work.draft.scenes[2].id, "点击镜头卡片")
             try await checkCueHover(work, in: root)

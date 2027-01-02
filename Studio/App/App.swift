@@ -195,15 +195,13 @@ struct StudioRoot: View {
                     }
                 }
             }
-            .onChange(of: studio.editing) { _, _ in
+            .onChange(of: studio.editing) { _, editing in
                 // Cross-fade the last presented frame, not a live editor bound
                 // to the freshly cleared document on the way back to the library.
-                guard !reduced, let layer = delegate.connectedWindow?.contentView?.layer else { return }
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.21
-                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                layer.add(fade, forKey: "project-navigation")
+                if !editing { fadeWorkspace() }
+            }
+            .onChange(of: studio.showingFilm) { _, _ in
+                if studio.editing { fadeWorkspace() }
             }
             .navigationTitle("")
             .onGeometryChange(for: Bool.self) { $0.size.width < 1120 } action: { compactToolbar = $0 }
@@ -313,6 +311,14 @@ struct StudioRoot: View {
         } message: {
             Text(studio.warning ?? "")
         }
+    }
+    private func fadeWorkspace() {
+        guard !reduced, let layer = delegate.connectedWindow?.contentView?.layer else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.21
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: "project-navigation")
     }
 }
 

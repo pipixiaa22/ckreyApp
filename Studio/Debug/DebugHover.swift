@@ -15,6 +15,23 @@
     }
 
     extension DebugTour {
+        static func checkSampleArt() throws {
+            for kind in 0..<3 {
+                func pixels(_ lift: CGFloat) throws -> Data {
+                    let view = SampleArt(kind: kind, lift: lift).frame(width: 300, height: 126)
+                    guard let image = ImageRenderer(content: view).cgImage else {
+                        throw StudioError("首页插画无法渲染")
+                    }
+                    return try image.encoded()
+                }
+                let idle = try pixels(0)
+                guard try idle != pixels(1), try idle == pixels(0) else {
+                    throw StudioError("首页插画悬停或复位异常 · \(kind)")
+                }
+            }
+            print("✓ 三个首页入口插画悬停变化和复位")
+        }
+
         static func checkHover(_ studio: Studio, dark: Bool) async throws {
             let rect = CGRect(x: 10, y: 40, width: 305, height: 618)
             let window = InspectorTestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)

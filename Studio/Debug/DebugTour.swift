@@ -189,6 +189,7 @@
                         return
                     }
                     try await capture("home")
+                    try checkSampleArt()
                     let examples = root.appendingPathComponent("fixtures")
                     let urls = try fm.contentsOfDirectory(at: examples, includingPropertiesForKeys: nil).filter {
                         $0.pathExtension == "sbe"

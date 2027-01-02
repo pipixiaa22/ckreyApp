@@ -35,6 +35,14 @@ enum StudioMotion {
 }
 
 extension View {
+    func studioPanel(padding: CGFloat = 12) -> some View {
+        modifier(StudioPanel(inset: padding))
+    }
+
+    func studioEntrance(x: CGFloat = 0, y: CGFloat = 0, scale: CGFloat = 1, delay: Double = 0) -> some View {
+        modifier(WorkspaceEntrance(offset: CGSize(width: x, height: y), scale: scale, delay: delay))
+    }
+
     func studioScrollFade() -> some View {
         modifier(ScrollFade())
     }
@@ -64,6 +72,42 @@ extension View {
 
     func studioNavigationFocus(onAccent: Bool = false) -> some View {
         modifier(NavigationFocus(onAccent: onAccent))
+    }
+}
+
+private struct StudioPanel: ViewModifier {
+    let inset: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        content.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(inset)
+            .background {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(dark ? Color.white.opacity(0.045) : Color.primary.opacity(0.035))
+                    .strokeBorder(dark ? Color.white.opacity(0.07) : Color.primary.opacity(0.06), lineWidth: 0.75)
+            }
+    }
+}
+
+// Animate presentation only. The AppKit canvas is laid out at its final
+// dimensions and the previous editor never keeps live document bindings.
+private struct WorkspaceEntrance: ViewModifier {
+    let offset: CGSize
+    let scale: CGFloat
+    let delay: Double
+    @Environment(\.studioReduceMotion) private var reduced
+    @State private var arrived = false
+
+    func body(content: Content) -> some View {
+        let visible = arrived || reduced
+        content
+            .scaleEffect(visible ? 1 : scale)
+            .offset(visible ? .zero : offset)
+            .opacity(visible ? 1 : 0)
+            .studioAnimation(StudioMotion.smooth.delay(delay), value: arrived)
+            .onAppear { arrived = true }
     }
 }
 
