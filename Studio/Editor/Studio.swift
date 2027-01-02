@@ -132,6 +132,7 @@ enum Destination: Equatable {
     }
     private(set) var shortcuts: Shortcuts
     private let preferences: UserDefaults
+    let isGuidePractice: Bool
     private(set) var storage: SmartStorage
     let updates: SoftwareUpdates
 
@@ -413,6 +414,7 @@ enum Destination: Equatable {
 
     // Finder sends a separate open event for each selected file.
     func receiveFile(_ url: URL) {
+        introduction = nil
         incomingFiles.append(url)
         fileDebounce?.cancel()
         fileDebounce = Task { [weak self] in
@@ -431,7 +433,9 @@ enum Destination: Equatable {
     @ObservationIgnored private var autoTimer: Timer?
     @ObservationIgnored private var lastFailure = Date.distantPast
 
-    init(library: Library, preferences: UserDefaults = .standard, updates: SoftwareUpdates? = nil) {
+    init(library: Library, preferences: UserDefaults = .standard, updates: SoftwareUpdates? = nil,
+         isGuidePractice: Bool = false) {
+        self.isGuidePractice = isGuidePractice
         catalog = LibraryState(library)
         storage = SmartStorage(library: library, preferences: preferences)
         self.preferences = preferences
@@ -439,6 +443,8 @@ enum Destination: Equatable {
         bubbleOrder = BubbleShapeOrder(preferences: preferences)
         bubbleShelf = BubbleShelf.load(preferences)
         shortcuts = Shortcuts(preferences: preferences)
+        // The disposable tutorial never opens a catalog or runs an autosave timer.
+        if isGuidePractice { return }
         loadCatalog()
         checkLegacy()
         autoTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -654,6 +660,26 @@ enum Destination: Equatable {
         showSettings(.updates)
         guard case .settings(.updates) = sheet else { return }
         if checkNow { updates.check(manual: true) } else { updates.showReview() }
+    }
+
+    var introduction: StudioIntroduction? {
+        didSet {
+            if oldValue !== introduction { oldValue?.cleanUp() }
+        }
+    }
+    private static let introductionKey = "studio-introduction-shown"
+
+    func presentIntroductionIfNeeded() async {
+        guard !preferences.bool(forKey: Self.introductionKey) else { return }
+        await waitForCatalog()
+        // Give recovery, Finder opens and any explicit user action priority.
+        guard !Task.isCancelled, !editing, interruptedProject == nil, incomingFiles.isEmpty,
+              sheet == nil, warning == nil, busy == nil, catalogTask == nil else { return }
+        introduction = StudioIntroduction()
+    }
+
+    func markIntroductionShown() {
+        preferences.set(true, forKey: Self.introductionKey)
     }
 
     func showSettings(_ pane: SettingsPane = .projects, storageTarget: Project? = nil) {

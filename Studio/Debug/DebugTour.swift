@@ -99,8 +99,19 @@
                         try rep.representation(using: .png, properties: [:])?.write(
                             to: root.appendingPathComponent(name + ".png"))
                     }
+                    guard let screen = window.screen, window.frame == screen.visibleFrame,
+                        !window.styleMask.contains(.fullScreen) else {
+                        throw StudioError("启动窗口未铺满可用桌面：\(window.frame)，预期 \(String(describing: window.screen?.visibleFrame))")
+                    }
+                    print("✓ 启动窗口铺满可用桌面", window.frame)
                     NSApp.appearance = NSAppearance(named: .darkAqua)
                     window.setContentSize(.init(width: 1240, height: 800))
+                    if let domain = guideDomain {
+                        try await checkIntroduction(window, studio, domain: domain, capture: capture)
+                        try Data("ok".utf8).write(to: root.appendingPathComponent("result.txt"))
+                        finishTour()
+                        return
+                    }
                     if let step = ProcessInfo.processInfo.environment["MANGA_RECOVERY_PHASE"] {
                         try await checkRecovery(step, studio, capture: capture)
                         finishTour()

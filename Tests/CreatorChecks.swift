@@ -93,13 +93,24 @@ extension Checks {
         try check((try? CreatorHost.claim("douyin/" + single.folder.lastPathComponent, root: root)) == nil)
         try check((try? CreatorHost.claim("kuaishou/../x", root: root)) == nil)
 
-        let job = CreatorExport(platforms: [ks, dy], count: 3, format: .png, post: post, root: root)
+        let defaultTicket = try JSONDecoder().decode(CreatorExport.Ticket.self,
+            from: Data(contentsOf: single.channel(ks).appendingPathComponent("ready")))
+        try check(defaultTicket.hasCover == nil && defaultTicket.post == nil)
+        try check(!fm.fileExists(atPath: single.folder.appendingPathComponent("cover.jpg").path))
+        let cover = try CreatorCover(single.folder.appendingPathComponent("1.jpg"))
+        let coverOnly = CreatorExport(platforms: [ks], count: 1, format: .jpeg, cover: cover, root: root)
+        defer { coverOnly.remove() }
+        try await coverOnly.prepare(current: renderer, batch: nil, style: style, quality: 0.67) { _ in }
+        let (_, coverTicket) = try CreatorHost.claim("kuaishou/" + coverOnly.folder.lastPathComponent, root: root)
+        try check(coverTicket.hasCover == true && coverTicket.post == CreatorPost() && coverTicket.count == 1)
+        let job = CreatorExport(platforms: [ks, dy], count: 3, format: .png, post: post, cover: cover, root: root)
         defer { job.remove() }
         try await job.prepare(current: renderer, batch: book, style: style, quality: 1) { _ in }
         try check(job.urls.map(\.host) == ["creator.douyin.com", "cp.kuaishou.com"])
         for site in [dy, ks] {
             let data = try Data(contentsOf: job.channel(site).appendingPathComponent("ready"))
             let payload = try JSONDecoder().decode(CreatorExport.Ticket.self, from: data)
+            try check(payload.hasCover == true && payload.count == 3)
             try check(payload.post?.text == (site == dy ? post.text : post.title + "\n" + post.text))
             try check(payload.post?.scheduledAt == time)
             try check(payload.post?.title == (site == dy ? post.title : ""))
@@ -145,7 +156,9 @@ extension Checks {
         let target = "douyin/" + job.folder.lastPathComponent
         let input = root.appendingPathComponent("native.in"), output = root.appendingPathComponent("native.out")
         var frames = Data()
-        for command in [target, "next", "next", "next", "next", "send", "post", "filled"] {
+        let chunks = (cover.jpeg.count + CreatorHost.chunkSize - 1) / CreatorHost.chunkSize
+        let commands = [target, "next", "next", "next", "next", "send", "post"]
+        for command in commands + Array(repeating: "cover", count: chunks) + ["filled"] {
             let body = try JSONEncoder().encode(command)
             var length = UInt32(body.count)
             frames.append(withUnsafeBytes(of: &length) { Data($0) })
@@ -182,7 +195,16 @@ extension Checks {
             try check(try image == Data(contentsOf: job.folder.appendingPathComponent("\(i).png")))
         }
         try check(try reply()["send"] as? Bool == true)
-        let fields = try reply()["post"] as? [String: Any]
+        let envelope = try reply()
+        try check(envelope["hasCover"] as? Bool == true)
+        var received = Data()
+        for index in 0..<chunks {
+            let part = try reply()
+            try check(part["last"] as? Bool == (index == chunks - 1))
+            received.append(Data(base64Encoded: part["bytes"] as? String ?? "") ?? Data())
+        }
+        try check(received == cover.jpeg)
+        let fields = envelope["post"] as? [String: Any]
         try check(fields?["text"] as? String == post.text && fields?["scheduledAt"] as? Int64 == time && replies.isEmpty)
         _ = try CreatorHost.claim("kuaishou/" + job.folder.lastPathComponent, root: root)
         try Data("测试错误".utf8).write(to: job.channel(ks).appendingPathComponent("result"))

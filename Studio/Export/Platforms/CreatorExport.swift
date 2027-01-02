@@ -121,6 +121,27 @@ struct CreatorPost: Codable, Equatable {
     }
 }
 
+/// Snapshot the selected file once. Both sites receive the same independent
+/// JPEG, without file paths, source metadata or a change to the page count.
+struct CreatorCover: Sendable {
+    let name: String
+    let preview: CGImage
+    let jpeg: Data
+
+    init(_ url: URL) throws {
+        let image = try Raster.load(url, maximum: 2048)
+        let bounds = CGRect(origin: .zero, size: image.size)
+        let flat = try Raster.make(image.size) { c in
+            c.setFillColor(CGColor(gray: 1, alpha: 1))
+            c.fill(bounds)
+            c.picture(image, in: bounds)
+        }
+        name = url.lastPathComponent
+        preview = flat
+        jpeg = try flat.encoded(.jpeg, quality: 0.9)
+    }
+}
+
 /// Only a random ticket travels in the URL. Caption and time stay in the
 /// private batch directory until the extension confirms the image count.
 struct CreatorExport {
@@ -130,6 +151,7 @@ struct CreatorExport {
     let count: Int
     let format: OutputFormat
     let post: CreatorPost
+    let cover: CreatorCover?
 
     struct Original: Sendable {
         let site: CreatorPlatform
@@ -144,6 +166,7 @@ struct CreatorExport {
         let expires: Date
         var post: CreatorPost?
         var separateImages: Bool?
+        var hasCover: Bool?
 
         func image(_ index: Int, in channel: URL) -> URL {
             let base = separateImages == true ? channel : channel.deletingLastPathComponent()
@@ -151,7 +174,9 @@ struct CreatorExport {
         }
     }
 
-    init(platforms: Set<CreatorPlatform>, count: Int, format: OutputFormat, post: CreatorPost = .init(), root: URL = root) {
+    init(platforms: Set<CreatorPlatform>, count: Int, format: OutputFormat, post: CreatorPost = .init(),
+         cover: CreatorCover? = nil, root: URL = root) {
+        self.cover = cover
         self.post = post
         self.platforms = CreatorPlatform.allCases.filter(platforms.contains)
         self.count = count
@@ -189,6 +214,7 @@ struct CreatorExport {
             attributes: [.posixPermissions: 0o700])
         var succeeded = false
         defer { if !succeeded { remove() } }
+        try cover?.jpeg.write(to: folder.appendingPathComponent("cover.jpg"), options: .atomic)
         if count > 4 { provider?.store.decoded.trimIdleOriginals() }
         let pages = batch?.pages ?? [singlePage ?? PublicationPage(current.doc)]
         if let alternate {
@@ -236,7 +262,8 @@ struct CreatorExport {
         if let issue = post.issue(for: Set(platforms)) { throw StudioError(issue) }
         for platform in platforms {
             let ticket = Ticket(platform: platform, count: count, ext: format.ext, expires: Date().addingTimeInterval(30),
-                                post: post.fields(for: platform), separateImages: alternate == nil ? nil : true)
+                                post: post.fields(for: platform) ?? (cover == nil ? nil : CreatorPost()),
+                                separateImages: alternate == nil ? nil : true, hasCover: cover == nil ? nil : true)
             try JSONEncoder().encode(ticket).write(to: channel(platform).appendingPathComponent("ready"), options: .atomic)
         }
         try Task.checkCancellation()
@@ -436,8 +463,7 @@ enum CreatorHost {
             guard message == command else { throw StudioError(status) }
         }
         try write(["count": ticket.count, "ext": ticket.ext, "hasPost": ticket.post != nil], to: output)
-        for index in 1...ticket.count {
-            let url = ticket.image(index, in: folder)
+        func stream(_ url: URL, command: String) throws {
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize,
                 (1...ticket.platform.maxMB * 1_000_000).contains(size) else { throw StudioError("图片无效。") }
@@ -445,13 +471,16 @@ enum CreatorHost {
             defer { try? file.close() }
             var remaining = size
             while remaining > 0 {
-                try expect("next")
+                try expect(command)
                 guard let bytes = try file.read(upToCount: min(chunkSize, remaining)), !bytes.isEmpty else {
                     throw StudioError("读取图片失败。")
                 }
                 remaining -= bytes.count
                 try write(["bytes": bytes.base64EncodedString(), "last": remaining == 0], to: output)
             }
+        }
+        for index in 1...ticket.count {
+            try stream(ticket.image(index, in: folder), command: "next")
         }
         try expect("send")
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
@@ -467,7 +496,11 @@ enum CreatorHost {
             guard command == "post", FileManager.default.fileExists(atPath: folder.path) else { return }
             status = "manual/请在网页核对发布信息。"
             let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(post))
-            try write(["post": fields], to: output)
+            try write(["post": fields, "hasCover": ticket.hasCover == true], to: output)
+            if ticket.hasCover == true {
+                status = "manual/请核对封面和发布信息，若扩展未更新请重新加载。"
+                try stream(folder.deletingLastPathComponent().appendingPathComponent("cover.jpg"), command: "cover")
+            }
             let receipt = try read(input)
             if receipt.hasPrefix("manual/") { status = receipt; return }
             guard receipt == "filled" else { return }

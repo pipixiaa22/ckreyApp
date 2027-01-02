@@ -1,5 +1,34 @@
 # 漫格验收记录
 
+## 1.5.8 · 构建 15 · 气泡滚轮快捷键（2027 年 1 月 2 日）
+
+- [气泡滚轮](Studio/Editor/Canvas/BubbleWheel.swift)在单选、可编辑且可见的对白气泡上生效。结束输入，在画布上按 ⌥ 滚轮以中心为基准等比例缩放气泡，按 ⌘ 滚轮改变设定字号。尺寸调整不改设定字号，字号调整沿用文字适配与优先扩框规则。可在「设置 → 快捷键 → 常用工具」更换、清空或恢复组合，在 ⌘/ 中查看当前组合。
+- 通过 `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh` 及其 `--input`、`--guide`、`--post`、`--navigation` 检查。画布注入 AppKit 事件，连续调整三次大小和两次字号，分别一次撤销并重做。检查触控板小增量累积、惯性停止、图片选择下的原始缩放。原生测试覆盖双联、锁定、多选、旧快捷键迁移、滚轮组合交换与偏好重读。未做实体滚轮手感、Intel 或 macOS 15 真机测试。
+- 本版同时包含下方的主窗口、首次引导、图文封面和快手定时修复。浏览器扩展为 0.7.0。运行 `python3 Tests/startup.py` 五轮，首帧中位数 304.24 ms，最慢 676.79 ms。
+- `Scripts/package.sh --built`、`Scripts/sign-update.swift` 和隔离 `--install-fixture` 通过。已核对双架构、应用签名、DMG、更新签名、启动失败回滚及原位替换后重启。镜像 44,943,301 字节，SHA-256 为 `db8dc785162bf43bd72714eac2417fffa6f6e944f6f1a84197123ec4f507c02e`。
+
+## 新手引导 · 主窗口聚焦与设置重看（2027 年 1 月 2 日）
+
+- [新手引导](Studio/App/StudioIntroduction.swift)在同一窗口依次高亮项目库创作入口、左侧文件夹、工具栏、气泡按钮、画布、属性栏、页面栏和导出按钮。练习使用临时项目库和正式编辑器，关闭即清理。设置左下角可再次开启。首次显示记录按本机用户保存，旧版升级后第一次正常进入项目库也会显示一次。
+- 运行 `Scripts/ui-test.sh --guide` 与 `Scripts/ui-test.sh --guide --reduced`。在 1240 × 800 窗口核对高亮位置和提示卡边界，点击气泡工具，检查画布命中并模拟拖动，点选内心气泡，切换到第 2 页并完成引导。将窗口缩至 1010 × 672，从已有项目打开「设置 → 新手引导」，返回上一步再跳过，核对原始项目、文稿、画布和练习目录清理。深色与浅色均有截图检查。使用独立偏好域和第二个进程验证完成或跳过后不再自动显示。
+- 首轮发现嵌套工具栏覆盖气泡按钮的位置，改为合并各个高亮区域。快速结束进程时可能来不及释放视图，已改为退出引导立即清理并加入断言。通过系统打开事件和独立 Debug 库导入十二页示例，首次测试曾提前记录引导已显示。主窗口现为访达初始打开事件留出 250 ms，复测在同一偏好域先打开文件、再正常启动、再跳过重启，只有中间一次自动显示引导。
+- Debug、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh` 及其 `--input`、`--navigation`、`--recovery` 检查通过。未实测 Intel 或 macOS 15 真机。
+- `Scripts/build.sh Release` 通过。运行 `python3 Tests/startup.py`，5 次首帧中位数 299.06 ms，最慢 684.25 ms，测量模式不启动引导。已执行 `Scripts/package.sh --built` 和 `Scripts/sign-update.swift`。本地 1.5.7 构建 14 双架构应用签名与 DMG 校验通过，镜像 44,847,897 字节，SHA-256 为 `3374e3e33a92e841b6aa1aec6188d026865be095bc5a07115f5e58a443a3a9ff`，未对外发布。
+
+## E01-2 · 快手定时与独立图文封面 · 本地扩展 0.7.0（2027 年 1 月 2 日）
+
+- [图文导出](Studio/Export/Export.swift)在「其他平台 → 定时发布」下方增加「作品封面」。不选图时沿用各站导出的首图。选图后单独传送 JPEG，不计入正文张数。扩展在收到图片后填写定时，再在[封面编辑器](DouyinImport/cover.js)中确认默认裁剪，返回后复核文案、时间和图片数量。仅操作编辑页，不触发发布。
+- 快手的只读时间控件无法用原有文本写入方式设置。[扩展](DouyinImport/post.js)选择日期、小时和分钟，确认并失焦后回读。后台曾因日历退场动画未结束误报。另一次后台试验中，两张样图在网页显示为四张，交接超时。已增加投递前空白页复查及张数超出时的明确提示。未能确认该次多图的来源。
+- 经用户授权，在 Chrome 登录账号上使用隔离素材目录、程序的图文导出流程及本机扩展，分别用随附 01、02 作正文，03 作独立封面。两站均实测导入并保留两张正文和 2027-01-03 18:37。抖音进入独立封面页、完成二次裁剪并返回，快手显示「已自定义封面」。最后一轮快手全程后台返回成功后切回核对，通过。未点击发布，未创建定时任务，测试标签已关闭，平台可能自动保存草稿。未验证实际发布、其他浏览器或跨月真机选择。
+- Debug、Release 构建及 `Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --post`、`Scripts/ui-test.sh --post --reduced` 通过。`FILM_BROWSER_MODE=native FILM_SIZES=50 node Tests/film_chrome.mjs` 在隔离 Chrome 159 验证只读日历、封面分块、两次裁剪确认、保留已有文案和未提交表单。首轮模拟的延迟回显断言过早，改为等待回执和封面状态后通过。
+- 执行 `Scripts/build.sh Release`、`Scripts/package.sh --built`、`Scripts/sign-update.swift`，通用应用签名、DMG 和扩展内容一致性检查通过。仍为 1.5.7 构建 14，本地镜像 44,707,309 字节，SHA-256 为 `4802499c0fedf1d385b78c8e1c1a0ca83f3d0968c89b47ef03076034e7e12fc1`。未对外发布。
+
+## 主窗口默认铺满可用桌面 · 本地（2027 年 1 月 2 日）
+
+- [主窗口](Studio/App/App.swift)启动时使用所在屏幕的可用区域，保留菜单栏和 Dock。首次连接窗口时校正系统恢复的旧尺寸。启动后可自由缩放，切换项目不重置窗口。
+- [窗口巡检](Studio/Debug/DebugTour.swift)在改变测试尺寸前核对窗口边界和全屏状态。本机曾恢复为 1342 × 926，修正后实测为 1710 × 1074，与可用区域一致。另用独立测试库直接打开 `Examples/望潮岬 · 十二页漫画.sbe`，确认仅一个主窗口，位置和大小均与可用区域一致。
+- Debug、Release 构建及 `Scripts/test.sh -O -j 5` 通过。复测运行 `Scripts/ui-test.sh`、`Scripts/ui-test.sh --navigation`、`Scripts/ui-test.sh --input`，均通过。`python3 Tests/startup.py` 五次 Release 首帧中位数 305.15 ms，最慢 642.95 ms。未实测多显示器和 macOS 15 真机。
+
 ## 1.5.7 · 构建 14 · 智能存储（2027 年 1 月 2 日）
 
 通用发行镜像为 44,659,073 字节，SHA-256 为 `2e49f75672fe1905c84de5cef530a66c92e99171345b56701f9007eb35fde2df`。执行 `Scripts/build.sh Release`、`Scripts/package.sh --built` 和 `Scripts/sign-update.swift`，校验应用签名、镜像以及更新清单。使用 `--install-fixture` 在隔离目录验证解包、模拟启动失败回滚、原位替换与重启，未改用户作品。

@@ -110,6 +110,56 @@ function draftForm(dy, occupied) {
     '</script>';
 }
 
+// Mirror only the controls the extension uses. The readonly picker discards
+// unconfirmed changes; the two confirmation buttons outside it are decoys.
+function coverForm(dy, scheduledAt) {
+  const stamp = new Date(scheduledAt * 1000);
+  const [day, time] = new Date(+stamp - stamp.getTimezoneOffset()*60000).toISOString().slice(0,16).split("T");
+  const picker = dy ? "" : `
+    <div class="ant-picker-dropdown" id="calendar" hidden>
+      <table><tr><td title="${day}" onclick="window.datePicked=true"><div>1</div></td></tr></table>
+      ${time.split(":").map((part,i) => `<ul class="ant-picker-time-panel-column">
+        <li onclick="window.selectedTime[${i}]=this.innerText"><div>${part}</div></li></ul>`).join("")}
+      <button type="button" onclick="if(window.datePicked)input.value=window.committed='${day} '+selectedTime.join(':');calendar.hidden=true">确定</button>
+    </div>
+    <script>
+      window.selectedTime=["00","00"];input.readOnly=true;
+      choice.onchange=()=>{input.value="2027-01-01 01:00";calendar.hidden=false};
+      input.onclick=()=>calendar.hidden=false;
+    </script>`;
+  return picker + `
+    <button onclick="window.published=true">确定</button>
+    <button onclick="window.published=true">完成</button>
+    <button id="editCover">编辑封面</button><span id="coverState">已使用默认封面</span>
+    <section id="poster" hidden>
+      <span>${dy ? "设置封面" : "封面截取"}</span>
+      <button role="tab" onclick="uploadArea.hidden=false">上传封面</button>
+      <div id="uploadArea" hidden><span>${dy ? "点击上传" : "拖拽图片到此或点击上传"}</span>
+        <input type="file" accept="image/jpeg" id="coverInput"></div>
+      <canvas hidden id="previewCover"></canvas>
+      <button id="saveCover">${dy ? "确定" : "完成"}</button>
+    </section>
+    <section id="cropCover" hidden><span>裁剪封面</span><span>预览</span><canvas></canvas>
+      <button onclick="cropCover.hidden=true;previewCover.hidden=false">确定</button></section>
+    <script>
+      editCover.onclick=()=>{
+        if (${dy}) history.pushState({}, "", "/creator-micro/content/publish/poster/");
+        poster.hidden=false;
+      };
+      coverInput.onchange=()=>{
+        uploadArea.hidden=true;
+        if (${dy}) cropCover.hidden=false;
+        else previewCover.hidden=false;
+      };
+      saveCover.onclick=()=>{
+        if(previewCover.hidden || !cropCover.hidden) return;
+        if (${dy}) history.pushState({}, "", "/creator-micro/content/post/image");
+        poster.hidden=true;
+        setTimeout(()=>coverState.textContent="已自定义封面",600);
+      };
+    </script>`;
+}
+
 // Exercise the real document_start scripts and both native ports together.
 // Only local synthetic upload controls see the bundled test images.
 async function testImageHandoff(upgrade, mode = "empty") {
@@ -122,16 +172,18 @@ async function testImageHandoff(upgrade, mode = "empty") {
   for (let i = 1; i <= 4; i++) {
     await fs.copyFile(path.join(extension, "sample/0" + ((i-1)%3+1) + ".png"), path.join(root, i + ".png"));
   }
+  const hasCover = mode === "cover";
+  if (hasCover) await fs.copyFile(path.join(extension, "sample/03.png"), path.join(root, "cover.jpg"));
   const pages = await Promise.all(["douyin","kuaishou"].map(async site => {
     const folder = path.join(root, site);
     await fs.mkdir(folder);
     const dy = site === "douyin";
     const post = mode === "empty" ? undefined : {title:dy ? title : "", text:dy ? text : title + "\n" + text, scheduledAt};
-    await fs.writeFile(path.join(folder, "ready"), JSON.stringify({platform:site, count:4, ext:"png", expires:instant()+30, post}));
+    await fs.writeFile(path.join(folder, "ready"), JSON.stringify({platform:site, count:4, ext:"png", expires:instant()+30, post, hasCover}));
     const dest = dy ? "https://creator.douyin.com/creator-micro/content/upload?default-tab=3" :
       "https://cp.kuaishou.com/article/publish/video?tabType=2";
     const body = '<body><main>' + (dy ? '上传图文<input type=file accept="image/png" multiple>' : '拖拽图片到此') +
-      '</main>' + draftForm(dy, occupied) + '<script>const zone=document.querySelector("main");window.batches=[];zone.addEventListener("' + (dy ? 'change' : 'drop') + '",e=>{' +
+      '</main>' + draftForm(dy, occupied) + (hasCover ? coverForm(dy, scheduledAt) : '') + '<script>const zone=document.querySelector("main");window.batches=[];zone.addEventListener("' + (dy ? 'change' : 'drop') + '",e=>{' +
       'const names=Array.from((e.dataTransfer||e.target).files,f=>f.name);batches.push(names);' +
       (dy ? 'history.pushState({},"","/creator-micro/content/post/image");zone.innerText="已添加 "+names.length+" 张图片"' :
         'zone.innerText=names.length+" / 31"') + ';draft.hidden=false})</script></body>';
@@ -151,7 +203,8 @@ async function testImageHandoff(upgrade, mode = "empty") {
   }
   for (const {page, folder, dy} of pages) {
     const result = path.join(folder, "result");
-    for (let i = 0; i < 100 && !await read(result); ++i) await wait(100);
+    for (let i = 0; i < (hasCover ? 450 : 100) && !await read(result); ++i) await wait(100);
+    assert.ok(await read(result), "missing image receipt: " + folder);
     const state = await page.evaluate(() => ({
       // Chromium represents the terminal space of contenteditable as NBSP.
       text:desc.isContentEditable ? desc.innerText.replace(/\u00a0$/, " ") : desc.value,
@@ -162,9 +215,15 @@ async function testImageHandoff(upgrade, mode = "empty") {
     const local = new Date(stamp.getTime()-stamp.getTimezoneOffset()*60000).toISOString().slice(0,16).replace("T"," ");
     assert.deepEqual(state, {
       text:occupied ? "已有描述" : mode === "empty" ? "" : dy ? text : title + "\n" + text, scheduled:mode !== "empty",
-      time:mode === "empty" ? "" : local + (dy ? "" : ":00"), title:dy && mode !== "empty" ? title : "",
+      time:mode === "empty" ? "" : local + (dy || hasCover ? "" : ":00"), title:dy && mode !== "empty" ? title : "",
       published:false, other:""
     }, (dy ? "抖音" : "快手") + " " + await read(result) + " " + JSON.stringify(state));
+    if (hasCover) {
+      assert.equal(await read(result), "ok", folder);
+      await page.waitForFunction(() => coverState.innerText === "已自定义封面", {timeout:2000});
+      const cover = await page.evaluate(() => [coverState.innerText,coverInput.files[0]?.size]);
+      assert.deepEqual(cover, ["已自定义封面",(await fs.stat(path.join(root,"cover.jpg"))).size]);
+    }
     if (occupied) assert.match(await read(result), /^manual\/.*作品描述/);
     else assert.equal(await read(result), "ok", folder);
     assert.deepEqual(await page.evaluate(()=>window.batches), [["01.png","02.png","03.png","04.png"]]);
@@ -368,6 +427,7 @@ try {
     const next = await updated.worker();
     assert.equal(await next.evaluate(() => chrome.runtime.getManifest().version), "90.0.0");
     await testImageHandoff(false, "shared");
+    await testImageHandoff(false, "cover");
   }
 } finally {
   await browser.close();

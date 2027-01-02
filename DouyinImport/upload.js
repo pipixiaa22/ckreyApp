@@ -43,6 +43,8 @@ function transfer(site, command, data) {
     input = candidates[0];
     if (input.files.length) return "occupied";
   } else {
+    // A restored draft may briefly coexist with the empty drop zone.
+    if (/[1-9]\d*\s*\/\s*31(?!\d)|已自定义封面|清空并重新上传/.test(text)) return "occupied";
     // Kuaishou mounts its picker on demand. Use its visible image drop zone.
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -108,6 +110,14 @@ async function upload(site, tabId, count, chunks, show = () => {}) {
   if (state !== "background" && state !== "foreground") {
     throw Error("未找到空白的图文上传区，请检查登录状态、已有草稿和扩展权限。");
   }
+  if (site === "kuaishou") {
+    // Allow asynchronous draft restoration to settle before handing over files.
+    await wait(1500);
+    const fresh = await call("ready");
+    if (!["background", "foreground"].includes(fresh)) {
+      throw Error("快手上传区已变化，请先检查是否恢复了已有草稿。");
+    }
+  }
   let background = state === "background";
   await step("start");
   for await (const part of chunks) await step("chunk", part);
@@ -120,6 +130,9 @@ async function upload(site, tabId, count, chunks, show = () => {}) {
     background = background && !(await chrome.tabs.get(tabId)).active;
     if (actual === "empty" && i >= 12) throw Error("快手尚未接收图片，请检查图文上传区。");
     if (actual === "failed") throw Error("平台提示上传失败，请检查编辑页。");
+    if (typeof actual === "number" && actual > count) {
+      throw Error("网页图片多于本次导出，已停止填写。请检查是否恢复了已有草稿，避免重复导入。");
+    }
     if (actual === count) {
       show((background ? "后台导入完成" : "导入完成") + "，编辑页已添加 " + count + " 张图片。请核对顺序，尚未发布。");
       return documentId;

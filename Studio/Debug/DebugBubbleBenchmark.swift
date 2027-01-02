@@ -349,7 +349,7 @@
     }
 
     // AppKit provides no public constructor for a pinch with a chosen phase.
-    private final class ViewportEvent: NSEvent, @unchecked Sendable {
+    final class ViewportEvent: NSEvent, @unchecked Sendable {
         var point = CGPoint.zero
         var delta = CGPoint.zero
         var gesturePhase = NSEvent.Phase.changed
@@ -359,7 +359,8 @@
         override var momentumPhase: NSEvent.Phase { inertia }
         override var magnification: CGFloat { delta.y }
         override var locationInWindow: CGPoint { point }
-        override var modifierFlags: NSEvent.ModifierFlags { [] }
+        var flags: NSEvent.ModifierFlags = []
+        override var modifierFlags: NSEvent.ModifierFlags { flags }
         override var hasPreciseScrollingDeltas: Bool { precise }
         override var scrollingDeltaX: CGFloat { delta.x }
         override var scrollingDeltaY: CGFloat { delta.y }

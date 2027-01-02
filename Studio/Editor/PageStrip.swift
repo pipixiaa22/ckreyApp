@@ -61,7 +61,7 @@ struct PageStrip: View {
                         .secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 )
                 .contentShape(Rectangle())
-            }.buttonStyle(PressStyle()).help(studio.shortcuts.help(.append, "一次添加多张图片"))
+            }.buttonStyle(PressStyle()).disabled(studio.isGuidePractice).help(studio.shortcuts.help(.append, "一次添加多张图片"))
         }
         .padding(.horizontal, 14)
         .frame(height: 100)
@@ -124,13 +124,13 @@ struct PageStrip: View {
             Button("前移一页") { studio.movePage(page.id, to: index - 1) }.disabled(index == 0)
             Button("后移一页") { studio.movePage(page.id, to: index + 1) }.disabled(index + 1 == studio.pageCount)
             Divider()
-            Button("导出此页工程…") { studio.exportSinglePage(page.id) }
+            Button("导出此页工程…") { studio.exportSinglePage(page.id) }.disabled(studio.isGuidePractice)
             Divider()
             Button("移除页面…", role: .destructive) {
                 if studio.confirm("移除第 \(index+1) 页“\(page.title)”？", "只从当前项目移除这一页，原始图片不会被删除。", action: "移除") {
                     studio.removePage(page.id)
                 }
-                }.disabled(studio.pageCount == 1)
+                }.disabled(studio.isGuidePractice || studio.pageCount == 1)
         }
     }
 }

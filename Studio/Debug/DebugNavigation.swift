@@ -2,6 +2,101 @@
     import AppKit
 
     extension DebugTour {
+        static let guideDomain = ProcessInfo.processInfo.environment["MANGA_GUIDE_RUN"]
+            .flatMap(UUID.init(uuidString:)).map { "MangaStudio.introduction." + $0.uuidString }
+
+        static var guideCard = CGRect.zero
+        static var guideFocus = CGRect.zero
+
+        static func checkIntroduction(_ window: NSWindow, _ studio: Studio, domain: String,
+                                      capture: @MainActor (String) async throws -> Void) async throws {
+            await studio.waitForCatalog()
+            if ProcessInfo.processInfo.environment["MANGA_GUIDE_PHASE"] == "reopen" {
+                defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
+                try await capture("reopen")
+                guard studio.introduction == nil, window.attachedSheet == nil else { throw StudioError("引导重复出现") }
+                print("✓ 重启后不再自动打开引导")
+                return
+            }
+            func check(_ step: GuideStep) async throws {
+                try await capture("guide-\(step)")
+                guard studio.introduction?.step == step, !guideCard.isEmpty, window.attachedSheet == nil,
+                      step == .export || (!guideFocus.isEmpty && !guideFocus.intersects(guideCard)) else {
+                    throw StudioError("引导位置异常 \(step) · \(guideCard) / \(guideFocus)")
+                }
+            }
+            func click(_ x: CGFloat, _ y: CGFloat) async throws {
+                try await pointer(window, from: CGPoint(x: x, y: window.contentLayoutRect.height - y))
+            }
+            func next() async throws { try await click(guideCard.maxX - 52, guideCard.maxY - 32) }
+            func skip() async throws { try await click(guideCard.maxX - 32, guideCard.minY + 25) }
+            try await check(.starters)
+            if StudioMotion.testReduced {
+                try await skip()
+            } else {
+                try await next()
+                try await check(.folders)
+                try await next()
+                try await check(.tools)
+                try await next()
+                try await check(.bubble)
+                try await click(guideFocus.midX, guideFocus.midY)
+                try await check(.canvas)
+                guard let practice = studio.introduction?.practice, practice.doc.layers.count == 1,
+                      let canvas = practice.canvas, let bubble = practice.current else { throw StudioError("未添加练习气泡") }
+                let point = canvas.convert(canvas.screen(bubble.bounds.center), to: nil)
+                guard window.contentView?.superview?.hitTest(point) === canvas else { throw StudioError("画布被引导层遮挡") }
+                func mouse(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 4, clickCount: 1, pressure: 1)!
+                }
+                let end = point + CGPoint(x: 54, y: 28)
+                canvas.mouseDown(with: mouse(.leftMouseDown, point))
+                canvas.mouseDragged(with: mouse(.leftMouseDragged, end))
+                canvas.mouseUp(with: mouse(.leftMouseUp, end))
+                guard practice.current?.bounds != bubble.bounds else { throw StudioError("高亮区挡住了气泡拖动") }
+                try await next()
+                try await check(.inspector)
+                let before = practice.doc
+                try await click(guideFocus.minX + 115, guideFocus.minY + 100)
+                guard practice.doc != before else { throw StudioError("高亮区挡住了气泡形状") }
+                try await next()
+                try await check(.pages)
+                try await click(guideFocus.minX + 265, guideFocus.midY)
+                guard practice.pageIndex == 1 else { throw StudioError("高亮区挡住了翻页") }
+                try await next()
+                try await check(.export)
+                try await next()
+            }
+            guard studio.introduction == nil, !studio.editing, studio.projects.isEmpty,
+                  try studio.library.list().isEmpty else { throw StudioError("引导没有正常关闭或写入了项目") }
+            NSApp.appearance = NSAppearance(named: .aqua)
+            window.setContentSize(CGSize(width: 1010, height: 672))
+            studio.newProject()
+            studio.addBubble("oval")
+            let document = studio.publication
+            let projectID = studio.project?.id
+            studio.showSettings(.shortcuts)
+            try await capture("settings-guide")
+            guard let settings = window.attachedSheet else { throw StudioError("设置未打开") }
+            try await pointer(settings, from: CGPoint(x: 79, y: 37))
+            try await capture("replay")
+            guard studio.introduction?.step == .starters, window.attachedSheet == nil else { throw StudioError("无法重看引导") }
+            try await next()
+            try await next()
+            try await capture("replay-tools")
+            guard studio.introduction?.step == .tools, let temporary = studio.introduction?.practice?.library.root else {
+                throw StudioError("重看时未进入练习稿")
+            }
+            try await click(guideCard.minX + 50, guideCard.maxY - 30)
+            guard studio.introduction?.step == .folders else { throw StudioError("未返回上一步") }
+            try await skip()
+            guard !FileManager.default.fileExists(atPath: temporary.path) else { throw StudioError("练习稿未清理") }
+            guard studio.introduction == nil, studio.publication == document, studio.project?.id == projectID,
+                  studio.canvas?.window === window else { throw StudioError("退出引导后未恢复原稿") }
+            print("✓ 真实界面高亮引导、设置重看、跳过与退出")
+        }
+
         static var recoveryDomain: String {
             "MangaStudio.recovery." + (ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] ?? "isolated")
         }

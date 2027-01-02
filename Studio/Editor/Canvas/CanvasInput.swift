@@ -463,6 +463,7 @@ extension StudioCanvas {
             return
         }
         let pt = location(event)
+        if handleBubbleWheel(event) { return }
         let amount = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.008 : 0.08)
         if studio.tool == .select, !event.modifierFlags.contains(.command),
             let page = studio.doc.page, let i = page.hit(world(pt)), page.panels[i].image != nil

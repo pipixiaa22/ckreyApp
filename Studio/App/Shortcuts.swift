@@ -128,12 +128,61 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     }
 }
 
+enum BubbleWheelAction: String, CaseIterable {
+    case size, font
+    var title: String { self == .size ? "调整气泡大小" : "调整气泡字号" }
+    var standard: WheelModifier { self == .size ? .option : .command }
+}
+
+enum WheelModifier: String, CaseIterable, Codable {
+    case option, command, shiftOption, shiftCommand, disabled
+
+    var flags: NSEvent.ModifierFlags {
+        switch self {
+        case .option: .option
+        case .command: .command
+        case .shiftOption: [.shift, .option]
+        case .shiftCommand: [.shift, .command]
+        case .disabled: []
+        }
+    }
+    var label: String {
+        switch self {
+        case .option: "⌥ + 滚轮"
+        case .command: "⌘ + 滚轮"
+        case .shiftOption: "⇧⌥ + 滚轮"
+        case .shiftCommand: "⇧⌘ + 滚轮"
+        case .disabled: "未设置"
+        }
+    }
+}
+
 struct Shortcuts: Equatable {
     private static let key = "studio-shortcuts-v1"
     private var values = [String: KeyChord]()
+    private var wheel = [String: WheelModifier]()
+
+    subscript(_ action: BubbleWheelAction) -> WheelModifier {
+        wheel[action.rawValue] ?? action.standard
+    }
+
+    func wheelAction(for flags: NSEvent.ModifierFlags) -> BubbleWheelAction? {
+        let keys = flags.intersection([.command, .option, .control, .shift])
+        guard !keys.isEmpty else { return nil }
+        return BubbleWheelAction.allCases.first { self[$0].flags == keys }
+    }
+
+    // Reassign the old modifier to the other row when swapping the two gestures.
+    mutating func setWheel(_ modifier: WheelModifier, for action: BubbleWheelAction) {
+        if let other = wheelAction(for: modifier.flags), other != action {
+            wheel[other.rawValue] = self[action]
+        }
+        wheel[action.rawValue] = modifier
+    }
 
     init() {
         for action in ShortcutAction.allCases { values[action.rawValue] = action.initial }
+        for action in BubbleWheelAction.allCases { wheel[action.rawValue] = action.standard }
     }
 
     init(preferences: UserDefaults) {
@@ -156,11 +205,18 @@ struct Shortcuts: Equatable {
         if !preferences.bool(forKey: Self.key + "-record"), map[ShortcutAction.recordLine.rawValue] == nil {
             try? loaded.set(ShortcutAction.recordLine.initial, for: .recordLine)
         }
+        if let bytes = preferences.data(forKey: Self.key + "-wheel"),
+           let map = try? JSONDecoder().decode([String: WheelModifier].self, from: bytes) {
+            for action in BubbleWheelAction.allCases {
+                if let modifier = map[action.rawValue] { loaded.setWheel(modifier, for: action) }
+            }
+        }
         self = loaded
     }
 
     func store(in preferences: UserDefaults) {
         preferences.set(try? JSONEncoder().encode(values), forKey: Self.key)
+        preferences.set(try? JSONEncoder().encode(wheel), forKey: Self.key + "-wheel")
         preferences.set(true, forKey: Self.key + "-layers")
         preferences.set(true, forKey: Self.key + "-record")
     }
@@ -194,7 +250,8 @@ struct Shortcuts: Equatable {
 
 extension Studio {
     func available(_ action: ShortcutAction) -> Bool {
-        busy == nil && sheet == nil && supports(action)
+        if isGuidePractice && ![ShortcutAction.bubble, .select, .move, .text, .previous, .next].contains(action) { return false }
+        return busy == nil && sheet == nil && introduction == nil && supports(action)
     }
 
     func supports(_ action: ShortcutAction) -> Bool {

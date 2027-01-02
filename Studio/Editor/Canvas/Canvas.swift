@@ -244,6 +244,7 @@ private final class CanvasGuides: NSView {
         }
     }
     var fitting = true
+    var bubbleWheel: BubbleWheel?
     var holdingSpace = false { didSet { refreshOverlays() } }
     var spaceDragged = false
     var trackpadTurn = false

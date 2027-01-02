@@ -44,6 +44,7 @@ struct LibraryView: View, Equatable {
 
     let studio: Studio
     let catalog: LibraryCatalog
+    @Environment(\.guideStep) private var guide
     @State private var drop = false
     @AppStorage("dismiss-legacy") private var dismissLegacy = false
     @AppStorage("library-sidebar-visible") private var showSidebar = true
@@ -57,7 +58,7 @@ struct LibraryView: View, Equatable {
             let _ = { if BodyProbe.hit("library") { Self._printChanges() } }()
         #endif
         HStack(spacing: 0) {
-            if showSidebar {
+            if showSidebar || guide != nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 43, height: 43)
@@ -87,6 +88,7 @@ struct LibraryView: View, Equatable {
                 }
                 .frame(width: width)
                 .background(.bar)
+                .guideTarget(.folders)
                 .transition(.opacity.combined(with: .move(edge: .leading)))
                 Divider()
                     .overlay {
@@ -119,7 +121,7 @@ struct LibraryView: View, Equatable {
                         }
                         .padding(14).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    if catalog.search.isEmpty {
+                    if catalog.search.isEmpty || guide != nil {
                         Text("开始创作").font(.title2.bold())
                         HStack(spacing: 16) {
                             StarterCard(
@@ -134,6 +136,7 @@ struct LibraryView: View, Equatable {
                                 studio.newProject("collage")
                             }
                         }
+                        .guideTarget(.starters)
                         .padding(.bottom, 8)
                         if !dismissLegacy && catalog.legacyCount > 0 {
                             HStack(spacing: 12) {
@@ -200,6 +203,7 @@ struct LibraryView: View, Equatable {
                     .studioAnimation(value: matches.isEmpty)
                     .studioButtons(.automatic)
             }
+            .id(guide != nil)
             .overlay(alignment: .bottom) {
                 if !catalog.status.isEmpty {
                     Label(catalog.status, systemImage: "checkmark.circle.fill")

@@ -10,6 +10,17 @@ if [[ "${1:-}" == "--english" || "${1:-}" == "--apple-translation" ]]; then
   cp "Examples/望潮岬 · 视频工作台.sbe" "$dir/english.sbe"
   export MANGA_STUDIO_ENGLISH_CHECK=1
   export MANGA_STUDIO_INPUT_CHECK=1
+elif [[ "${1:-}" == "--guide" ]]; then
+  export MANGA_GUIDE_RUN="$(uuidgen)"
+  export MANGA_STUDIO_INPUT_CHECK=1
+  for phase in first reopen; do
+    mkdir "$dir/$phase"
+    MANGA_GUIDE_PHASE="$phase" MANGA_STUDIO_TEST_ROOT="$dir/$phase" MANGA_STUDIO_UI_CHECK=1 \
+      .build/Build/Products/Debug/漫格.app/Contents/MacOS/漫格
+    cat "$dir/$phase/result.txt"
+    test "$(cat "$dir/$phase/result.txt")" = ok
+  done
+  exit 0
 elif [[ "${1:-}" == "--post" ]]; then
   export MANGA_STUDIO_EXPORT_CHECK=1
   export MANGA_STUDIO_POST_CHECK=1

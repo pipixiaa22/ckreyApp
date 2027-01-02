@@ -3,6 +3,7 @@ import SwiftUI
 
 struct EditorView: View {
     let studio: Studio
+    @Environment(\.guideStep) private var guide
     @AppStorage("compact-tools") var compact = true
     @State private var overlays = CanvasOverlays()
     @State private var arrival: UUID?
@@ -21,10 +22,11 @@ struct EditorView: View {
             EditorNotices(studio: studio)
             if let film = studio.filmSession { FilmJobBar(work: film, delivery: film.delivery) }
             HStack(spacing: 0) {
-                ToolRail(studio: studio, compact: $compact)
+                ToolRail(studio: studio, compact: guide == nil ? $compact : .constant(false))
                     // Reserve the final width once. Only the rail animates,
                     // avoiding a new canvas fit and bitmap on every frame.
-                    .frame(width: compact ? 56 : 112, alignment: .leading)
+                    .frame(width: compact && guide == nil ? 56 : 112, alignment: .leading)
+                    .guideTarget(.tools)
                     .studioEntrance(x: -10, delay: 0.03)
                     .zIndex(1)
                 Divider()
@@ -34,6 +36,7 @@ struct EditorView: View {
                     Divider()
                     ZStack {
                         CanvasHost(studio: studio, overlays: overlays)
+                            .guideTarget(.canvas)
                             .overlay { SelectionPalette(studio: studio, overlays: overlays) }
                             .studioReveal(on: arrival, x: pageOffset, from: 0.65)
                             .clipped()
@@ -63,7 +66,7 @@ struct EditorView: View {
                     }.studioEntrance(scale: 0.975)
                     if studio.publication.multi {
                         Divider()
-                        PageStrip(studio: studio)
+                        PageStrip(studio: studio).guideTarget(.pages)
                     }
                 }
                 // Keep the canvas at its final size during the transition. Resizing
@@ -87,6 +90,7 @@ struct EditorView: View {
                 .studioAnimation(StudioMotion.change, value: studio.showInspector)
                 .allowsHitTesting(studio.showInspector)
                 .frame(width: studio.showInspector ? 306 : 0, alignment: .trailing)
+                .guideTarget(.inspector)
                 .studioEntrance(x: 10, delay: 0.06)
             }
             if hasVideo {
@@ -172,6 +176,7 @@ struct ToolRail: View {
                     tool(.move, "移动", "hand.raised", studio.tool == .move, track: pointer)
                     rule
                     tool(.bubble, "气泡", "bubble.left", selected == .bubble, track: annotation)
+                        .guideTarget(.bubble)
                         .contextMenu {
                             if studio.bubbleShelf.hasDefault { Button("添加默认气泡") { studio.addBubble() } }
                             Button("添加对白气泡") { studio.addBubble("oval") }

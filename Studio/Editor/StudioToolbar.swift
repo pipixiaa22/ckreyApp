@@ -5,9 +5,26 @@ import SwiftUI
 struct StudioToolbar: ToolbarContent {
     let studio: Studio
     let compact: Bool
+    var guide: GuideStep? = nil
 
     var body: some ToolbarContent {
-        if studio.showingFilm, let work = studio.filmSession {
+        if let guide {
+            if guide.inEditor {
+                ToolbarItem(placement: .navigation) { ProjectNavigationButtons(studio: studio, compact: compact).disabled(true) }
+                ProjectTools(studio: studio, compact: compact, guided: true)
+                ToolbarItem(placement: .primaryAction) {
+                    PrimaryButton(studio: studio)
+                        .allowsHitTesting(false)
+                        .overlay {
+                            if guide == .export {
+                                Capsule().strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
+                        }
+                }
+            } else {
+                ToolbarItem(placement: .navigation) { Text("漫格").font(.headline) }
+            }
+        } else if studio.showingFilm, let work = studio.filmSession {
             ToolbarItem(placement: .navigation) {
                 Button { studio.returnToComic() } label: {
                     Label("返回漫画", systemImage: "chevron.backward").labelStyle(.titleAndIcon)
@@ -76,6 +93,8 @@ private struct ProjectTools: ToolbarContent {
     let studio: Studio
     let compact: Bool
 
+    var guided = false
+
     @ViewBuilder private func toolLabel(_ title: String, _ icon: String) -> some View {
         if compact {
             Label(title, systemImage: icon).labelStyle(.iconOnly)
@@ -90,12 +109,12 @@ private struct ProjectTools: ToolbarContent {
                 Button { studio.undo() } label: {
                     Label("撤销", systemImage: "arrow.uturn.backward")
                 }
-                .studioButtons(.automatic).disabled(!studio.canUndo || studio.busy != nil).help(
+                .studioButtons(.automatic).disabled(guided || !studio.canUndo || studio.busy != nil).help(
                     "撤销" + studio.undoName + "  ⌘Z")
                 Button { studio.undo(true) } label: {
                     Label("重做", systemImage: "arrow.uturn.forward")
                 }
-                .studioButtons(.automatic).disabled(!studio.canRedo || studio.busy != nil).help(
+                .studioButtons(.automatic).disabled(guided || !studio.canRedo || studio.busy != nil).help(
                     "重做" + studio.redoName + "  ⇧⌘Z")
                 Menu {
                     Button("添加图片为新页面…") { studio.performShortcut(.append) }
@@ -105,7 +124,7 @@ private struct ProjectTools: ToolbarContent {
                 } primaryAction: {
                     studio.performShortcut(.append)
                 }
-                .help(studio.shortcuts.help(.append, "每张图片添加为一页，点箭头打开其他素材或工程"))
+                .disabled(guided).help(studio.shortcuts.help(.append, "每张图片添加为一页，点箭头打开其他素材或工程"))
                 Button {
                     studio.canvas?.focus()
                     if studio.showInspector && studio.showDialogue {
@@ -117,10 +136,10 @@ private struct ProjectTools: ToolbarContent {
                     toolLabel("对白", studio.showInspector && studio.showDialogue ? "text.bubble.fill" : "text.bubble")
                         .foregroundStyle(studio.showInspector && studio.showDialogue ? Color.accentColor : .primary)
                         .accessibilityAddTraits(studio.showInspector && studio.showDialogue ? .isSelected : [])
-                }.studioButtons(.automatic).help(studio.shortcuts.help(.search, "全文对白"))
+                }.studioButtons(.automatic).disabled(guided).help(studio.shortcuts.help(.search, "全文对白"))
                 Button { studio.startFilm() } label: {
                     toolLabel("做视频", "film.stack")
-                }.disabled(studio.publication.isEmpty).help("为漫画添加配音与转场")
+                }.disabled(guided || studio.publication.isEmpty).help("为漫画添加配音与转场")
                 Button {
                     if studio.showDialogue {
                         studio.showDialogue = false; studio.showInspector = true
@@ -132,7 +151,7 @@ private struct ProjectTools: ToolbarContent {
                         .foregroundStyle(studio.showInspector && !studio.showDialogue ? Color.accentColor : .primary)
                         .accessibilityAddTraits(studio.showInspector && !studio.showDialogue ? .isSelected : [])
                 }
-                .studioButtons(.automatic).help("显示或隐藏属性栏")
+                .studioButtons(.automatic).disabled(guided).help("显示或隐藏属性栏")
             }
         } else {
             ToolbarItem(placement: .automatic) { LibrarySearch(studio: studio) }

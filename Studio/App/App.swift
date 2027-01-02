@@ -49,7 +49,9 @@ struct MangaStudioApp: App {
             var preferences = UserDefaults.standard
             var updates: SoftwareUpdates?
             #if DEBUG
-                if override != nil, ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] != nil {
+                if override != nil, let domain = DebugTour.guideDomain {
+                    preferences = UserDefaults(suiteName: domain)!
+                } else if override != nil, ProcessInfo.processInfo.environment["MANGA_RECOVERY_RUN"] != nil {
                     preferences = UserDefaults(suiteName: DebugTour.recoveryDomain)!
                 } else if override != nil, ProcessInfo.processInfo.environment["MANGA_STUDIO_UPDATES_CHECK"] == "1" {
                     preferences = UserDefaults(suiteName: DebugTour.updateDomain)!
@@ -101,7 +103,10 @@ struct MangaStudioApp: App {
                 #endif
                 .onOpenURL { url in if url.isFileURL { studio.receiveFile(url) } }
         }
-        .defaultSize(width: 1320, height: 840)
+        .defaultWindowPlacement { _, context in
+            let frame = context.defaultDisplay.visibleRect
+            return WindowPlacement(frame.origin, size: frame.size)
+        }
         .windowResizability(.contentMinSize)
         .commands { StudioCommands(studio: studio) }
     }
@@ -110,7 +115,10 @@ struct MangaStudioApp: App {
 final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var studio: Studio?
     weak var connectedWindow: NSWindow?
-    func applicationWillTerminate(_ notification: Notification) { VoiceScratch.removeOnTermination() }
+    func applicationWillTerminate(_ notification: Notification) {
+        studio?.introduction = nil
+        VoiceScratch.removeOnTermination()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let studio, !MangaStudioApp.isMeasuring else { return .terminateNow }
@@ -182,21 +190,35 @@ struct StudioRoot: View {
     @State private var showNavigationProgress = false
     @State private var compactToolbar = false
     var body: some View {
+        let guide = studio.introduction
+        let practice = guide?.step.inEditor == true ? guide?.practice : nil
+        let libraryVisible = guide == nil ? !studio.editing : practice == nil
         ZStack {
             ZStack {
                 // Keep the browser's scroll position, split width and decoded
                 // thumbnails alive. Its inputs do not change during canvas edits.
                 LibraryHost(studio: studio)
                     .id(studio.library.root)
-                    .opacity(studio.editing ? 0 : 1)
-                    .allowsHitTesting(!studio.editing)
-                    .accessibilityHidden(studio.editing)
+                    .environment(\.guideStep, guide?.step)
+                    .opacity(libraryVisible ? 1 : 0)
+                    .allowsHitTesting(libraryVisible && guide == nil)
+                    .accessibilityHidden(!libraryVisible || guide != nil)
                 if studio.editing {
-                    if studio.showingFilm, let workspace = studio.filmSession {
-                        FilmView(studio: studio, work: workspace)
-                    } else {
-                        EditorView(studio: studio)
+                    Group {
+                        if studio.showingFilm, let workspace = studio.filmSession {
+                            FilmView(studio: studio, work: workspace)
+                        } else {
+                            EditorView(studio: studio)
+                        }
                     }
+                    .opacity(guide == nil ? 1 : 0)
+                    .allowsHitTesting(guide == nil)
+                    .accessibilityHidden(guide != nil)
+                }
+                if let practice {
+                    EditorView(studio: practice)
+                        .allowsHitTesting(guide?.step != .tools && guide?.step != .export)
+                        .environment(\.guideStep, guide?.step)
                 }
             }
             .onChange(of: studio.editing) { _, editing in
@@ -209,7 +231,7 @@ struct StudioRoot: View {
             }
             .navigationTitle("")
             .onGeometryChange(for: Bool.self) { $0.size.width < 1120 } action: { compactToolbar = $0 }
-            .toolbar { StudioToolbar(studio: studio, compact: compactToolbar) }
+            .toolbar { StudioToolbar(studio: practice ?? studio, compact: compactToolbar, guide: guide?.step) }
             .disabled(studio.busy != nil && studio.navigation == nil)
             .allowsHitTesting(studio.busy == nil)
             CatalogWriteShield(studio: studio)
@@ -231,6 +253,24 @@ struct StudioRoot: View {
             .studioAnimation(StudioMotion.change, value: studio.busy != nil && (studio.navigation == nil || showNavigationProgress))
         }
         .frame(minWidth: 980, minHeight: 640)
+        .overlayPreferenceValue(GuideBounds.self) { bounds in
+            if let guide { GuideOverlay(studio: studio, guide: guide, bounds: bounds) }
+        }
+        .task {
+            guard !MangaStudioApp.isMeasuring else { return }
+            if ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] != nil {
+                #if DEBUG
+                guard DebugTour.guideDomain != nil else { return }
+                #else
+                return
+                #endif
+            }
+            // Finder delivers its initial open events just after the scene
+            // mounts. Let the existing multi-file debounce run before guiding.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, studio.introduction == nil else { return }
+            await studio.presentIntroductionIfNeeded()
+        }
         .task(id: studio.library.root) {
             guard !MangaStudioApp.isMeasuring, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil else { return }
             await studio.storage.monitor(studio)
@@ -239,7 +279,7 @@ struct StudioRoot: View {
             if !MangaStudioApp.isMeasuring && ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil {
                 UpdateNotice(
                     updates: studio.updates,
-                    canShowNotice: studio.sheet == nil && studio.busy == nil && !studio.showingFilm && studio.warning == nil,
+                    canShowNotice: guide == nil && studio.sheet == nil && studio.busy == nil && !studio.showingFilm && studio.warning == nil,
                     onOpenUpdates: { [studio] in studio.showUpdateSettings(checkNow: false) })
             }
         }
@@ -264,6 +304,11 @@ struct StudioRoot: View {
         .background(
             WindowHandle { window in
                 delegate.studio = studio
+                // A saved frame can override SwiftUI's default placement on relaunch.
+                if delegate.connectedWindow !== window, !window.styleMask.contains(.fullScreen),
+                    let frame = window.screen?.visibleFrame, window.frame != frame {
+                    window.setFrame(frame, display: true)
+                }
                 delegate.connectedWindow = window
                 Lettering.registerFonts()
                 if MangaStudioApp.isMeasuring {
@@ -275,9 +320,6 @@ struct StudioRoot: View {
                         NSApp.terminate(nil)
                     }
                     return
-                }
-                if ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil {
-                    window.setFrameAutosaveName("MangaStudio.main")
                 }
                 window.isMovableByWindowBackground = false
                 #if DEBUG
@@ -332,7 +374,7 @@ struct StudioRoot: View {
 
 struct StudioCommands: Commands {
     let studio: Studio
-    private var unavailable: Bool { studio.busy != nil || studio.sheet != nil }
+    private var unavailable: Bool { studio.busy != nil || studio.sheet != nil || studio.introduction != nil }
     private func command(_ action: ShortcutAction, title: String? = nil) -> some View {
         let binding = studio.shortcuts[action]
         let title = title ?? action.title
@@ -414,7 +456,11 @@ struct HelpSheet: View {
     let studio: Studio
     let about: Bool
     private var shortcuts: [(String, String)] {
-        ShortcutAction.allCases.compactMap { action in
+        let wheel = BubbleWheelAction.allCases.compactMap { action -> (String, String)? in
+            let modifier = studio.shortcuts[action]
+            return modifier == .disabled ? nil : (action.title, modifier.label)
+        }
+        return wheel + ShortcutAction.allCases.compactMap { action in
             studio.shortcuts[action].map { (action.title, $0.label) }
         } + [
             ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("暂时关闭吸附", "按住 ⌥"), ("微调位置", "方向键"),

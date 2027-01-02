@@ -24,6 +24,7 @@ struct StudioSettings: View {
     @State private var group = ShortcutGroup.tools
     @State private var recording: ShortcutAction?
     @State private var conflict = ""
+    @State private var confirmIntroduction = false
 
     private var hasPendingSettings: Bool {
         location != nil || bindings != studio.shortcuts || bubbles != studio.bubbleShelf
@@ -97,11 +98,20 @@ struct StudioSettings: View {
         }
         .frame(width: 736, height: 560)
         .background(Color(nsColor: .windowBackgroundColor))
+        .confirmationDialog("放弃尚未保存的设置并开始新手引导？", isPresented: $confirmIntroduction, titleVisibility: .visible) {
+            Button("放弃更改并开始", role: .destructive, action: startIntroduction)
+            Button("返回设置", role: .cancel) {}
+        }
         .onChange(of: pane) { _, _ in stopRecording() }
         .onChange(of: group) { _, _ in stopRecording() }
         .background {
             if recording != nil { ShortcutCapture(receive: receive).frame(width: 0, height: 0) }
         }
+    }
+
+    private func startIntroduction() {
+        studio.sheet = nil
+        studio.introduction = StudioIntroduction()
     }
 
     private func restartForUpdate() {
@@ -173,6 +183,17 @@ struct StudioSettings: View {
                 }
             }
             Spacer()
+            Button {
+                stopRecording()
+                if hasPendingSettings { confirmIntroduction = true } else { startIntroduction() }
+            } label: {
+                Label("新手引导", systemImage: "book.pages").fontWeight(.medium)
+                    .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.97, hover: .segment))
+            .studioNavigationFocus()
+            .help("重新查看漫格的布局与基本操作")
         }
         .padding(.horizontal, 12).padding(.vertical, 20).frame(width: 178)
         .background(.bar)
@@ -250,6 +271,11 @@ struct StudioSettings: View {
                 VStack(spacing: 1) {
                     ForEach(ShortcutAction.allCases.filter { $0.group == group }) { action in
                         shortcutRow(action)
+                        if action == .bubble {
+                            ForEach(BubbleWheelAction.allCases, id: \.self) { wheel in
+                                wheelRow(wheel)
+                            }
+                        }
                     }
                 }.padding(.horizontal, 4).padding(.vertical, 2)
             }.studioScrollFade().id(group)
@@ -259,6 +285,30 @@ struct StudioSettings: View {
                 .font(.callout).foregroundStyle(conflict.isEmpty ? Color.secondary : Color.red)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
         }.studioReveal(on: group, y: 5)
+    }
+
+    private func wheelRow(_ action: BubbleWheelAction) -> some View {
+        let current = bindings[action]
+        return HStack(spacing: 10) {
+            Text(action.title)
+            Spacer()
+            Picker(action.title, selection: Binding(get: { bindings[action] }, set: {
+                stopRecording()
+                bindings.setWheel($0, for: action)
+            })) {
+                ForEach(WheelModifier.allCases, id: \.self) { modifier in
+                    Text(modifier.label).tag(modifier)
+                }
+            }.labelsHidden().frame(width: 128)
+            Button { stopRecording(); bindings.setWheel(.disabled, for: action) } label: { Image(systemName: "xmark.circle") }
+                .disabled(current == .disabled).help("清除快捷键")
+            Button { stopRecording(); bindings.setWheel(action.standard, for: action) } label: {
+                Image(systemName: "arrow.counterclockwise")
+            }.disabled(current == action.standard).help("恢复此项默认快捷键")
+        }
+        .frame(height: 34).padding(.horizontal, 3)
+        .studioButtons(.borderless)
+        .help("单选可编辑气泡后，在画布上滚动。选用另一项的组合时会互换。")
     }
 
     private func shortcutRow(_ action: ShortcutAction) -> some View {

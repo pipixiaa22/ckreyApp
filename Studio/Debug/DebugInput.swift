@@ -2,6 +2,61 @@
     import AppKit
 
     extension DebugTour {
+        private static func checkBubbleWheel(_ canvas: StudioCanvas, _ id: UUID) throws {
+            let studio = canvas.studio
+            let old = studio.doc, scale = canvas.scale, shift = canvas.shift
+            guard let bubble = studio.current?.bubble else { throw StudioError("未选中测试气泡") }
+            let wheel = ViewportEvent()
+            wheel.precise = false
+            wheel.gesturePhase = []
+            wheel.point = canvas.convert(CGPoint(x: 25, y: 40), to: nil)
+            wheel.delta.y = 1
+            wheel.flags = .option
+            for _ in 0..<3 { canvas.scrollWheel(with: wheel) }
+            let bigger = studio.doc
+            guard let grown = studio.current?.bubble, grown.rect.width > bubble.rect.width,
+                  grown.rect.height > bubble.rect.height, (grown.rect.center - bubble.rect.center).length < 0.001,
+                  grown.font_pt == bubble.font_pt, grown.tips == bubble.tips else { throw StudioError("气泡滚轮未保持中心和字号") }
+            wheel.flags = .command
+            for _ in 0..<2 { canvas.scrollWheel(with: wheel) }
+            guard studio.current?.bubble.font_pt == bubble.font_pt + 2, canvas.scale == scale, canvas.shift == shift
+            else { throw StudioError("字号滚轮错误改变画布") }
+            let enlarged = studio.doc
+            studio.undo()
+            guard studio.doc == bigger else { throw StudioError("字号滚轮没有单独撤销") }
+            studio.undo()
+            guard studio.doc == old else { throw StudioError("气泡滚轮未合并") }
+            studio.undo(true)
+            studio.undo(true)
+            guard studio.doc == enlarged else { throw StudioError("滚轮修改未能重做") }
+            studio.undo()
+            studio.undo()
+            wheel.precise = true
+            wheel.gesturePhase = .began
+            wheel.delta.y = -2
+            canvas.scrollWheel(with: wheel)
+            wheel.gesturePhase = .changed
+            for _ in 0..<7 { canvas.scrollWheel(with: wheel) }
+            wheel.inertia = .changed
+            wheel.flags = []
+            wheel.delta.y = -70
+            canvas.scrollWheel(with: wheel)
+            guard studio.current?.bubble.font_pt == bubble.font_pt - 1, canvas.shift == shift else {
+                throw StudioError("触控板累积或惯性错误")
+            }
+            studio.undo()
+            studio.select(.base)
+            wheel.inertia = []
+            wheel.flags = .command
+            wheel.precise = false
+            wheel.delta.y = 1
+            canvas.scrollWheel(with: wheel)
+            guard canvas.scale > scale && studio.doc == old else { throw StudioError("非气泡选择未保留画布缩放") }
+            canvas.fit()
+            studio.select(.layer(id))
+            print("✓ 气泡滚轮缩放与字号、分开撤销重做、触控板累积、惯性和画布缩放")
+        }
+
         // Send real down/up pairs through AppKit. Calling select() directly misses
         // gesture arbitration, SwiftUI layout and the canvas update.
         static func checkInput(
@@ -144,6 +199,7 @@
             try await Task.sleep(for: .milliseconds(350))
             print("✓ 标题拖动不透明度、字号、曝光，含 Shift / Option 速度和单次撤销")
 
+            try checkBubbleWheel(canvas, id)
             let tabs: [InspectorTab] = [.object, .type, .effects, .layers]
             for i in [1, 2, 3, 0, 2, 1, 3] {
                 click(19 + 269 * (CGFloat(i) + 0.5) / 4, -21)

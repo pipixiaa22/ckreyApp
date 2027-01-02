@@ -183,6 +183,8 @@ struct ExportSheet: View {
     private var languageSuffix: String { useEnglish ? "-EN" : "" }
     @State private var platforms: Set<CreatorPlatform> = [.douyin]
     @State private var post = CreatorPost.newDraft
+    @State private var cover: CreatorCover?
+    @State private var loadingCover = false
     @State private var editingOrder = false
     @State private var transferPhase: String?
     @State private var usePageNames = false
@@ -271,6 +273,7 @@ struct ExportSheet: View {
     private var platformIssue: String? {
         guard toPlatform else { return nil }
         if platforms.isEmpty { return "请至少选择一个平台。" }
+        if loadingCover { return "正在读取封面…" }
         if let problem = post.issue(for: platforms) { return problem }
         guard !selected.isEmpty else { return nil }
         let pages = selected
@@ -508,6 +511,7 @@ struct ExportSheet: View {
                                     Divider()
                                 }
                                 CreatorPostFields(post: $post, sites: platforms)
+                                coverPicker
                                 Divider()
                             }
                             if studio.publication.multi { scopeControls }
@@ -837,6 +841,43 @@ struct ExportSheet: View {
         }
     }
 
+    private var coverPicker: some View {
+        HStack(spacing: 8) {
+            Text("作品封面").font(.headline)
+            if let cover {
+                Image(decorative: cover.preview, scale: 1).resizable().scaledToFit()
+                    .frame(width: 36, height: 44).help(cover.name)
+                Text(verbatim: cover.name).lineLimit(1).truncationMode(.middle).font(.caption)
+            } else {
+                Text("默认使用导出首图").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(cover == nil ? "选择图片…" : "更换…", action: chooseCover)
+            if cover != nil {
+                Button("恢复默认") { cover = nil }
+            }
+        }
+        .controlSize(.small)
+        .disabled(loadingCover)
+    }
+
+    private func chooseCover() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic]
+        panel.prompt = "选择封面"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadingCover = true
+        error = ""
+        Task {
+            defer { loadingCover = false }
+            do {
+                cover = try await Task.detached(priority: .userInitiated) { try CreatorCover(url) }.value
+            } catch let failure {
+                error = "无法读取封面，已保留原选择。请更换图片。\n" + failure.localizedDescription
+            }
+        }
+    }
+
     private func chooseDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -933,7 +974,7 @@ struct ExportSheet: View {
                 }
                 alternate = .init(site: site, pages: source, style: design)
             } else { alternate = nil }
-            let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen, post: post)
+            let job = CreatorExport(platforms: platforms, count: batch ? pages.pages.count : 1, format: chosen, post: post, cover: cover)
             runExport {
                 defer { job.remove() }
                 let worker = Task.detached(priority: .userInitiated) {

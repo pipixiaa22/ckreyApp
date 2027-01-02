@@ -105,6 +105,28 @@ extension Checks {
 
         model.newProject("manga")
         model.install(Array(items.prefix(2)), into: .pair)
+        model.addBubble("twin")
+        guard let firstBubble = model.current else { throw StudioError("测试气泡缺失") }
+        let base = model.doc
+        model.adjustBubble(.size, steps: -2, merge: "wheel-test")
+        guard let smaller = model.current else { throw StudioError("缩小后选区丢失") }
+        try check(smaller.bubble.rect.width < firstBubble.bubble.rect.width && smaller.bubble.font == firstBubble.bubble.font)
+        try check(smaller.bubble.lobes == firstBubble.bubble.lobes && smaller.bubble.tips == firstBubble.bubble.tips)
+        model.undo()
+        try check(model.doc == base)
+        model.setLock(true, ids: [firstBubble.id])
+        let locked = model.doc
+        model.adjustBubble(.font, steps: 1, merge: "locked-font")
+        model.adjustBubble(.size, steps: 1, merge: "locked-size")
+        try check(model.doc == locked)
+        model.undo()
+        model.addBubble("oval")
+        model.selectLayers(model.doc.layers.map(\.id))
+        let multiple = model.doc
+        model.adjustBubble(.size, steps: 1, merge: "multi")
+        try check(model.doc == multiple)
+        model.undo()
+        model.undo()
         model.select(.panel(1))
         model.beginGroup("调色")
         for n in 0...15 { model.adjust(.init(darken: n * 3, blur: n)) }

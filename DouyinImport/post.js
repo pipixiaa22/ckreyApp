@@ -2,7 +2,7 @@
 
 // This entire function is serialized into the isolated world of the exact
 // document which acknowledged this batch. It never submits a form.
-async function fillPost(site, count, post) {
+async function fillPost(site, count, post, verifyOnly = false) {
   const dy = site === "douyin";
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
@@ -130,6 +130,51 @@ async function fillPost(site, count, post) {
     }
     return [];
   }
+  // Kuaishou uses a read-only Ant picker. Its text is a preview until
+  // the day, hour and minute have been committed inside this popup.
+  async function pickKuaishou(field) {
+    const panel = () => only(all('[class*="picker-dropdown"]:not([class*="hidden"])')
+      .filter(el => /(^|\s)[\w-]*picker-dropdown(\s|$)/.test(el.className) && el.querySelector("td[title]")));
+    const allowed = el => el && !el.matches(":disabled,[aria-disabled=true],[class*=disabled]");
+    const current = () => sameBatch() && checked(scheduleChoice()) && field.isConnected && panel();
+    if (!panel()) field.click();
+    for (let i = 0; !panel() && i < 12; i++) await wait(100);
+    for (let n = 0; n < 13; n++) {
+      const root = current();
+      if (!root) return false;
+      const cell = only(all('td[title="' + day + '"]', root));
+      if (allowed(cell) && !/outside/.test(cell.className)) {
+        (cell.firstElementChild || cell).click();
+        break;
+      }
+      const first = all('td[title$="-01"]', root).find(el => /in-view/.test(el.className));
+      const next = only(all('button[class*="header-next-btn"]', root));
+      if (!first || first.title.slice(0,7) >= day.slice(0,7) || !allowed(next) || n === 12) return false;
+      next.click();
+      await wait(150);
+    }
+    for (const [index, part] of time.split(":").entries()) {
+      await wait(130);
+      const root = current();
+      if (!root) return false;
+      const cols = all('ul[class*="time-panel-column"]', root);
+      if (cols.length !== 2) return false;
+      const cell = only(all("li", cols[index]).filter(el => el.innerText.trim() === part));
+      if (!allowed(cell)) return false;
+      (cell.firstElementChild || cell).click();
+    }
+    await wait(180);
+    const root = current();
+    if (!root) return false;
+    const ok = only(all('button', root).filter(el => el.innerText.replace(/\s/g, "") === "确定"));
+    if (!allowed(ok) || ok.form && ok.type === "submit") return false;
+    ok.click();
+    field.blur();
+    // A background tab can freeze the dropdown's exit transition.
+    // Check the committed field after blur, not the animation's last frame.
+    await wait(350);
+    return sameBatch() && (document.hidden || !panel());
+  }
   async function schedule() {
     let choice = scheduleChoice();
     for (let i = 0; !choice && i < 10; i++) {
@@ -151,6 +196,8 @@ async function fillPost(site, count, post) {
       const fields = timeFields(current);
       const values = plannedValues(fields);
       if (!values.length) continue;
+      if (!dy && fields.length === 1 && fields[0].readOnly &&
+          !fields[0].matches(".ant-calendar-picker-input")) return pickKuaishou(fields[0]);
       for (const [i, el] of fields.entries()) {
         if (!sameBatch() || !el.isConnected) return false;
         if (el.matches(':disabled')) return false;
@@ -190,14 +237,19 @@ async function fillPost(site, count, post) {
   for (let i = 0; i < 10 && requested.some(([text, find]) => text && !find()); i++) await wait(150);
   for (const [text, find, label] of requested) {
     if (!text) continue;
-    try { await write(find(), text); } catch { /* verify below */ }
+    if (!verifyOnly) {
+      try { await write(find(), text); } catch { /* verify below */ }
+    }
     checks.push([label, () => {
       const el = find();
       return el && value(el) === clean(text) && !el.closest('[aria-invalid=true]');
     }]);
   }
   if (post.scheduledAt != null) {
-    const set = await schedule().catch(() => false);
+    const set = verifyOnly || await schedule().catch(() => false);
+    if (set && !dy) {
+      for (let i = 0; i < 12 && !verifiedSchedule(); i++) await wait(180);
+    }
     checks.push(["定时发布", () => set && verifiedSchedule()]);
   }
   await wait(350);
