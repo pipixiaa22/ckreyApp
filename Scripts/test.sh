@@ -24,7 +24,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
   fi
 fi
 source Scripts/studio-sources.sh
-xcrun swiftc -target "$(uname -m)-apple-macosx15.0" -swift-version 5 -module-cache-path "$PWD/.build/CLI-Modules" -import-objc-header ArchiveBridge.h -larchive -o .build/checks "$@" "${studio_sources[@]}" Tests/*.swift
+xcrun swiftc -target "$(uname -m)-apple-macosx15.0" -swift-version 5 -module-cache-path "$PWD/.build/CLI-Modules" -import-objc-header ArchiveBridge.h -larchive -lz "$webp_archive" -o .build/checks "$@" "${studio_sources[@]}" Tests/*.swift
 .build/checks "$tmp"
 if [[ -n "${legacy_python:-}" && "$*" = *"-O"* ]]; then
   "$legacy_python" Tests/benchmark_qt.py "$tmp"

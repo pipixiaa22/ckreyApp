@@ -27,3 +27,11 @@ int archive_write_header(struct archive *, struct archive_entry *);
 ssize_t archive_write_data(struct archive *, const void *, size_t);
 int archive_write_close(struct archive *);
 int archive_write_free(struct archive *);
+
+#include <zlib.h>
+// MGC v1 stores PNG scanline filters separately from the lossless WebP pixels.
+size_t studio_pack_rows(const uint8_t *rows, size_t length, int width, int height, int channels,
+                        uint8_t *filters, uint8_t **result);
+int studio_unpack_rows(const uint8_t *encoded, size_t size, int width, int height, int channels,
+                       const uint8_t *filters, uint8_t *rows, size_t length);
+void studio_free_webp(void *p);
