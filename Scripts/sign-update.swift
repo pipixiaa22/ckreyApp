@@ -31,7 +31,7 @@ if status == errSecItemNotFound, setup {
 let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
 if setup { print(publicKey); exit(0) }
 guard CommandLine.arguments.count == 1 else { fail("用法：Scripts/sign-update.swift") }
-let verifier = try String(contentsOfFile: "Studio/UpdateInstaller.swift", encoding: .utf8)
+let verifier = try String(contentsOfFile: "Studio/App/Updates/UpdateInstaller.swift", encoding: .utf8)
 guard verifier.contains("static let publicKey = \"\(publicKey)\"") else { fail("发布密钥与客户端不匹配。") }
 let app = URL(fileURLWithPath: "dist/漫格.app")
 guard let info = Bundle(url: app)?.infoDictionary,

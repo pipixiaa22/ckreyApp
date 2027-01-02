@@ -301,6 +301,27 @@
 
 不含新版功能的单页和多页分别沿用 v1 和 v2，v2 需要漫格 1.1 或更新版本。启用新版排版、局部样式、贝塞尔尾巴、图层编组或编辑锁后，整个工程采用 v3，需要漫格 1.4 或更新版本。右键缩略图「导出此页工程…」只按该页是否需要新版功能决定版本。旧版无法打开 v3。需要回退时，从升级前的历史版本或备份恢复。Qt 与 Core Text 对字形、换行、阴影和手绘边缘的处理有所不同，恢复旧稿后建议核对文字排版。自定义系统字体需要在目标 Mac 上安装。旧版导出的扁平图片或视频只能作为素材打开。旧版个人偏好与自定义预设不会随项目库一起复制。
 
+## 源码目录
+
+`Studio/` 按功能组织，所有 Swift 文件仍属于同一个 MangaStudio 应用目标。修改现有功能时，可从下表定位入口。
+
+| 目录 | 职责与入口 |
+|---|---|
+| [App](Studio/App) | [应用入口](Studio/App/App.swift)、设置、快捷键和 [Updates](Studio/App/Updates) 软件更新 |
+| [Documents](Studio/Documents) | 画布文档、分格、多页工程和独立工程归档 |
+| [Library](Studio/Library) | 项目库、文件夹、项目列表和存储统计 |
+| [Editor](Studio/Editor) | [编辑状态与操作](Studio/Editor/Studio.swift)、历史、工具栏、检查器、[Canvas](Studio/Editor/Canvas) 画布交互和 [Layers](Studio/Editor/Layers) 图层操作 |
+| [Bubbles](Studio/Bubbles) | 气泡形状、尾巴、样式、预设和属性面板 |
+| [Text](Studio/Text) | 对白列表、文字编辑、字体修复、断行和排版 |
+| [Media](Studio/Media) | 素材导入与加载、裁切调色、原视频解码和播放 |
+| [Rendering](Studio/Rendering) | [共用渲染器](Studio/Rendering/Renderer.swift)、图像处理和 WebP 编码 |
+| [Export](Studio/Export) | 选页、图片、长图、原视频与出版格式导出，[Translation](Studio/Export/Translation) 负责英文校对和气泡适配，[Platforms](Studio/Export/Platforms) 负责图文平台交接 |
+| [Film](Studio/Film) | 视频工作台、草稿、时间线和时序，下分 [Rendering](Studio/Film/Rendering) 画面与音频、[Recording](Studio/Film/Recording) 本地配音与对齐、[Speech](Studio/Film/Speech) 云端配音、[Export](Studio/Film/Export) 成片与字幕 |
+| [Shared](Studio/Shared) | 跨功能复用的界面动效、排序控件和钥匙串访问 |
+| [Debug](Studio/Debug) | 隔离窗口测试、示例演练和性能基准入口 |
+
+Xcode 自动收录 `Studio/` 的子目录。[命令行测试](Scripts/test.sh)与[视频基准](Scripts/film-benchmark.sh)使用同一份[源码收集脚本](Scripts/studio-sources.sh)，由 [Tests/Checks.swift](Tests/Checks.swift) 提供独立入口。新增功能时将代码放在对应目录，测试放在 [Tests](Tests)。
+
 ## 从源码构建
 
 当前目录是独立的 macOS 工程。打开 `MangaStudio.xcodeproj`，选择 MangaStudio 和 My Mac。也可以在本目录运行下面的命令。构建和打包只需要 Xcode 与 macOS 自带工具，无需旧版源码、Python 环境或网络。
@@ -350,7 +371,7 @@ python3 Tests/startup.py
 
 `Scripts/ui-test.sh --recovery` 在隔离库内使用三个进程验证异常中断、按页恢复与正常退出。`Scripts/library-benchmark.sh` 建立 200 个项目、1,000 个历史版本，测量缩略图读取、首页滚动和删除时的主线程响应。复用同一版优化构建可加 `--built`。
 
-气泡交互性能可用 `Scripts/bubble-benchmark.sh` 在隔离窗口测量。脚本使用当前架构的 Release 优化并启用测试入口。再次测量同一构建时加 `--built`。加 `MANGA_BUBBLE_CAPTURE=1` 可在单独一轮保存手势中和松手后的画面。[查看测量方法](Studio/DebugBubbleBenchmark.swift)。
+气泡交互性能可用 `Scripts/bubble-benchmark.sh` 在隔离窗口测量。脚本使用当前架构的 Release 优化并启用测试入口。再次测量同一构建时加 `--built`。加 `MANGA_BUBBLE_CAPTURE=1` 可在单独一轮保存手势中和松手后的画面。[查看测量方法](Studio/Debug/DebugBubbleBenchmark.swift)。
 
 画布缩放和平移用 `Scripts/bubble-benchmark.sh --viewport` 单独测量。再运行 `Scripts/bubble-benchmark.sh --viewport --reduced --built` 检查减少动态效果。使用调色后的 3840 × 2160 底图与 16 个气泡，每种手势连续 60 步。输出依次为动作、单步中位数、P95、首步、底层重绘次数、底图重建次数、预览快照次数、结束重绘次数、恢复清晰耗时、锚点最大误差、缩放读数发布次数和最终画面是否一致。时间单位为毫秒，误差单位为点。首次运行后可用 `--built` 复用同一构建，改动源码后需重新构建。
 

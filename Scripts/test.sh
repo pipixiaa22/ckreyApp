@@ -23,11 +23,8 @@ if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg -v error -i "$tmp/test.mp4" -an -c:v libvpx -deadline realtime "$tmp/test.webm"
   fi
 fi
-files=()
-for f in Studio/*.swift; do
-  if [[ "$f" != */App.swift ]]; then files+=("$f"); fi
-done
-xcrun swiftc -target "$(uname -m)-apple-macosx15.0" -swift-version 5 -module-cache-path "$PWD/.build/CLI-Modules" -import-objc-header ArchiveBridge.h -larchive -o .build/checks "$@" "${files[@]}" Tests/*.swift
+source Scripts/studio-sources.sh
+xcrun swiftc -target "$(uname -m)-apple-macosx15.0" -swift-version 5 -module-cache-path "$PWD/.build/CLI-Modules" -import-objc-header ArchiveBridge.h -larchive -o .build/checks "$@" "${studio_sources[@]}" Tests/*.swift
 .build/checks "$tmp"
 if [[ -n "${legacy_python:-}" && "$*" = *"-O"* ]]; then
   "$legacy_python" Tests/benchmark_qt.py "$tmp"

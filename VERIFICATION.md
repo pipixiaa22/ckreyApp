@@ -1,5 +1,12 @@
 # 漫格验收记录
 
+## 工程整理 · Studio 源码按功能分目录
+
+- [源码目录](GUIDE.md#源码目录)列出 12 个一级目录。相对 1.5.5 核对了全部 136 个 Swift 文件的文件名与 Git 对象哈希，均为原样移动。保留同一个 Xcode 应用目标、应用标识、版本号、用户数据目录和工程格式。历史记录中的旧命令按当时执行方式保留。
+- `Scripts/build.sh Debug`、`Scripts/build.sh Release` 通过。逐一比对 Debug arm64 和 Release arm64、x86_64 的 SwiftFileList，每份都与磁盘上的 136 个源文件一致。两种构建的签名校验通过。`python3 Tests/startup.py` 运行 5 次，首帧中位数 450.77 毫秒，最慢 1382.41 毫秒。
+- [命令行源码收集](Scripts/studio-sources.sh)递归找到 135 个文件，仅排除 `Studio/App/App.swift`。`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`--workflow`、`--english` 和 `--post` 均通过。更新签名脚本通过 Swift 类型检查，已核对新路径的公钥声明，未重新签发 1.5.5。
+- `MANGA_BENCH_SCENARIOS=solid3 MANGA_BENCH_RUNS=1 Scripts/book-benchmark.sh "$PWD" folders` 完成三页基准。`FILM_PREPARE=1 Scripts/film-benchmark.sh` 完成独立编译和 12 页、48 句视频样本准备。本次未跑旧版 1.3 对照或完整视频性能基准。
+
 ## 1.5.5 · 构建 12 · 英文导出与项目存储
 
 - 包含下方三轮本地验收的图片翻译、英文气泡适配、抖音和快手分站选语言及存储用量明细。更新 README 导出截图和使用指南。浏览器扩展沿用 0.6.0。
@@ -16,7 +23,7 @@
 
 ## D01-1、T06-1、E01-1 扩展 · Apple 本地翻译（本地）
 
-- ⌘E → 本地 → English。校对窗口默认选择 [Apple 本地翻译](Studio/AppleTranslation.swift)，首次翻译可通过系统下载中英文语言包。切换到 Google 后才显示密钥入口。两种方式共用校对稿和气泡适配，切换不触发请求，本地失败不调用云端。
+- ⌘E → 本地 → English。校对窗口默认选择 [Apple 本地翻译](Studio/Export/Translation/AppleTranslation.swift)，首次翻译可通过系统下载中英文语言包。切换到 Google 后才显示密钥入口。两种方式共用校对稿和气泡适配，切换不触发请求，本地失败不调用云端。
 - `Scripts/build.sh Debug` 后在隔离库运行 `Scripts/ui-test.sh --apple-translation`。此次在 macOS 27.2 上确认简体中文至英语由 supported 变为 installed，语言包通过系统设置下载。复测时从空译稿开始，点击「翻译剩余」，Apple 返回《望潮岬》第 1、3 页共 5 条译文，中英对照后直接应用并导出 2 张 PNG。逐字节核对实际输出和英文副本渲染，中文稿、版本号、未保存标志、撤销重做和历史数均保持不变。
 - 系统曾将「今晚，潮汐表上」和「多了一行字。」按原稿换行翻成两段。现仅在本地机翻输入中合并汉字间或逗号、顿号后的单次换行，复测翻成一个句子，字号保持 39 pt。空行分段与句末换行保留。机翻把「潮汐表」译为 tide gauge，仍需人工校对语境与专名。`Scripts/ui-test.sh --english --reduced` 验证手改长句后扩框及英文成品。
 - [翻译流程测试](Tests/EnglishChecks.swift)覆盖语言包未就绪、拒绝下载、不支持、旧请求取消、部分或乱序回包、重复对白、手改保护及本地路径不调用 Google。未在 macOS 15 或 Intel 实机运行，Google 使用模拟服务，未发送实际作品。
@@ -24,7 +31,7 @@
 
 ## T06-1、E01-1 扩展 · 英文译文与气泡适配（本地）
 
-- ⌘E → 本地 → English → 英文排版，默认开启「自动适配气泡大小」。[适配逻辑](Studio/EnglishBalloonFit.swift)使用成品字形测量，在英文副本上按照各联换行、实排字号和留白选择框体。单边增长最多 60%，面积最多为原来的 2.1 倍。明显过空的单气泡可收至原宽高的 85%。原稿和正常长度的框保持不变。旧译文缓存默认启用适配，新设置可以切回固定尺寸。
+- ⌘E → 本地 → English → 英文排版，默认开启「自动适配气泡大小」。[适配逻辑](Studio/Export/Translation/EnglishBalloonFit.swift)使用成品字形测量，在英文副本上按照各联换行、实排字号和留白选择框体。单边增长最多 60%，面积最多为原来的 2.1 倍。明显过空的单气泡可收至原宽高的 85%。原稿和正常长度的框保持不变。旧译文缓存默认启用适配，新设置可以切回固定尺寸。
 - [排版对照](Tests/EnglishFitChecks.swift)中，同一句英文在 210 × 120 固定框内为 18.78 pt，自动调至约 304.5 × 124.6 后保留 26 pt。覆盖短句收框、贴边旋转、尾尖画布位置、相邻文字框、图层和组锁定、双联和三联。扩框考虑画布和包含原框的分格矩形，无法判断人物等底图内容，仍需人工检查构图。
 - `Scripts/build.sh Debug` 后运行 `Scripts/ui-test.sh --english` 和 `Scripts/ui-test.sh --english --reduced`。在隔离库内给《望潮岬》第 1 页手填长句，检查中英对照中「扩框 · 39.0 pt」，原框 404 × 402 调至约 476.72 × 436.04，第一联无溢出。第 1、3 页英文 PNG 和英文快照渲染逐字节相同，中文稿、编辑版本、历史和撤销状态不变。常规 `Scripts/ui-test.sh` 与 `--workflow` 通过。
 - `Scripts/test.sh -O -j 5` 全部通过。[应用流程测试](Tests/EnglishChecks.swift)验证三联中第二联超长时阻止应用、定位并保留草稿，重译其他条目不会覆盖手改，缩短后可以重新应用。仅验证本地排版及模拟翻译，未向 Google 或发布平台发送作品，未接入海外发布。
@@ -34,14 +41,14 @@
 
 - `Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/package.sh --built`、签名及 DMG 校验均通过。保留 1.5.4 版本号，未更改 GitHub 发布附件。
 
-- ⌘E → 本地 → English 打开[校对窗口](Studio/EnglishReview.swift)，按选页列出可见文字。原文、英文及中英对照使用原页面或[独立英文副本](Studio/EnglishExport.swift)。未译条目可逐个保留原文，未全部处理前只能保存草稿。英文导出在单文件或多页文件夹名后加 `-EN`。PDF、CBZ、视频及国内平台保持原文路径。
+- ⌘E → 本地 → English 打开[校对窗口](Studio/Export/Translation/EnglishReview.swift)，按选页列出可见文字。原文、英文及中英对照使用原页面或[独立英文副本](Studio/Export/Translation/EnglishExport.swift)。未译条目可逐个保留原文，未全部处理前只能保存草稿。英文导出在单文件或多页文件夹名后加 `-EN`。PDF、CBZ、视频及国内平台保持原文路径。
 - `Scripts/build.sh Debug` 后运行 `Scripts/ui-test.sh --english`。隔离库中选《望潮岬》4 页示例的第 1、3 页，预置 5 条测试译文，在真实输入框中改写一句，切换中英对照并应用，导出 2 张 PNG。校对文件包含手改英文，两个输出文件与英文本地渲染逐字节一致。核对中文稿编码、工程版本、历史数量、撤销与重做状态、未保存标志均不变。`Scripts/ui-test.sh`、`--workflow`、`--post` 通过。
 - [原生测试](Tests/EnglishChecks.swift)验证模拟 Google v2 请求、批量上限、同句去重、三联竖排转横排、手改保留、部分原文变更、题注、隐藏与全透明图层排除、选页、溢出、API 异常与取消。使用模拟响应验证英文 PNG、JPEG、WebP 与原文输出不同，不读取用户密钥，不联网翻译，不向平台上传。真实 Google 账户的翻译质量、额度和网络可达性未验证。图片内已压平的文字不在本期范围。
 
 ## 1.5.4 · 构建 11 · 应用内更新与项目截图
 
 - 项目首页加入三张原生窗口截图，取自《望潮岬》示例工程，展示漫画编辑、视频时间线和多平台图文预填。GitHub 首页已显示三个图像链接。
-- [软件更新](Studio/SoftwareUpdate.swift)支持主动下载安装及自选的后台下载、退出安装。[安装流程](Studio/UpdateInstaller.swift)使用固定仓库、Ed25519 签名清单、DMG 与可执行文件 SHA-256、应用标识、版本、架构及代码签名校验。完成保存退出流程后在同一卷交换应用目录。系统拒绝启动时尝试换回原应用。自动下载默认关闭。首次从 1.5.3 或更早版本升级仍需手动安装。
+- [软件更新](Studio/App/Updates/SoftwareUpdate.swift)支持主动下载安装及自选的后台下载、退出安装。[安装流程](Studio/App/Updates/UpdateInstaller.swift)使用固定仓库、Ed25519 签名清单、DMG 与可执行文件 SHA-256、应用标识、版本、架构及代码签名校验。完成保存退出流程后在同一卷交换应用目录。系统拒绝启动时尝试换回原应用。自动下载默认关闭。首次从 1.5.3 或更早版本升级仍需手动安装。
 - `Scripts/build.sh Debug`、`Scripts/build.sh Release`、`Scripts/test.sh -O -j 5`、`Scripts/ui-test.sh`、`--workflow`、`--post` 和 `--updates` 通过。用隔离的旧版本号测试副本确认 GitHub API 限流回退时仍显示「下载并更新」。在两个独立测试库中模拟新版检测，交给真实本地签名镜像，验证更新面板触发自动重启和退出时安装。修正了在主执行器任务中直接退出会阻塞异步保存的问题。
 - [安装测试](Tests/InstallChecks.swift)覆盖错误签名、版本不符、篡改文件、下载来源、取消和重试。执行 `Scripts/package.sh --built` 和 `Scripts/sign-update.swift` 后运行 `.build/checks "$(mktemp -d "$PWD/.build/install.XXXXXXXX")" --install-fixture`，验证只读挂载、解包、模拟启动失败回滚、替换与隔离启动。发布后追加 `--online` 可使用实际 GitHub 附件复测。
 - DMG 42,555,199 字节，SHA-256 为 `511cdf1be8a8f4709ce4b229f7b9576d2f42bdc603d2d67eb49b28b98ebf2e2d`。已核对 6 个示例、说明、许可证和墨猫图标。首帧 5 次中位数 289.62 ms，最高 607.80 ms。通用版在 Apple Silicon 上验证，未在 Intel 实机运行，未做 Apple 公证。受系统保护或不可写的位置可能需要用户手动安装。
@@ -67,8 +74,8 @@
 
 ### E01-2 · 图文话题与定时选择器
 
-- [作品描述编辑器](Studio/TopicEditor.swift)使用 AppKit 纯文本及临时高亮。隔离窗口实测，输入两个话题，第二个在空格前保持普通文字，空格后获得蓝色文字和圆角底纹。删除末尾空格后字数从 25 变为 24，⌘Z 恢复到 25，⇧⌘Z 再次变为 24。交接时保留最后一个话题后的空格。网站是否将文字匹配到具体话题仍由平台决定。
-- [定时选择器](Studio/CreatorSchedule.swift)将日期和时分拆开。实测点选小时和分钟、取消、输入 `11:51` 后确认并切换「后天」，保留精确分钟。输入 `25:15` 时禁用确认。抖音范围外的日期不可选。未对真实账号上传或发布。
+- [作品描述编辑器](Studio/Export/Platforms/TopicEditor.swift)使用 AppKit 纯文本及临时高亮。隔离窗口实测，输入两个话题，第二个在空格前保持普通文字，空格后获得蓝色文字和圆角底纹。删除末尾空格后字数从 25 变为 24，⌘Z 恢复到 25，⇧⌘Z 再次变为 24。交接时保留最后一个话题后的空格。网站是否将文字匹配到具体话题仍由平台决定。
+- [定时选择器](Studio/Export/Platforms/CreatorSchedule.swift)将日期和时分拆开。实测点选小时和分钟、取消、输入 `11:51` 后确认并切换「后天」，保留精确分钟。输入 `25:15` 时禁用确认。抖音范围外的日期不可选。未对真实账号上传或发布。
 - 运行 `Scripts/build.sh Debug`、`Scripts/ui-test.sh`、`Scripts/ui-test.sh --workflow`、`Scripts/build.sh Release` 和 `Scripts/test.sh -O -j 5` 通过。[原生检查](Tests/CreatorChecks.swift)覆盖中英文井号、全角空格、多行、跨年及可选时间边界。要在隔离库复测，按下文「图文描述与定时预填」的方式启用 `MANGA_STUDIO_EXPORT_CHECK`。初次开发时沿用 1.5.2 的版本号，本次纳入 1.5.3。
 
 ## 1.5.2 · 构建 9 · 图文预填与墨猫图标
@@ -300,7 +307,7 @@
 | D01-1 | 通过 | [对白测试](Tests/DialogueTests.swift)覆盖同名多联命中、复制页同图层 ID、移页、旧结果拒绝、单处替换、隐藏与锁定、表情包两栏、重开和 [UTF-8 文本](Docs/1.4/对白.txt)。窗口实测 Esc 放弃草稿、⌘↩ 提交修改和一次撤销。 |
 | E01-1 | 通过 | [选页测试](Tests/ExportPlanTests.swift)核对 `3,1-3,5`、全角逗号、空格、非法字符、空项、越界和倒序，验证预览、文件名、页序与进度。未选视频不阻断图文，混合本地批次分别输出 JPEG 和 MP4。单视频页有记录取第 13 帧，无记录取首个有效帧。 |
 | E01-2 | 通过 | [模拟通道](Tests/CreatorChecks.swift)检查张数边界、原生消息分块、一次性凭证、部分成功和清理。实际编码超过 15 MB 的 PNG 被快手通道拒绝，错误包含原页码与输出序号。取消不留下临时批次。 |
-| B01-1 | 通过 | [窗口鼠标测试](Studio/DebugWorkflow.swift)在旋转、放大的气泡上分别拖动三枚尾尖与对应蓝色手柄，取消曲线修改，核对独立曲率、外侧命中和逐次撤销。 |
+| B01-1 | 通过 | [窗口鼠标测试](Studio/Debug/DebugWorkflow.swift)在旋转、放大的气泡上分别拖动三枚尾尖与对应蓝色手柄，取消曲线修改，核对独立曲率、外侧命中和逐次撤销。 |
 | B01-2 | 通过 | [几何测试](Tests/CurveTests.swift)验证尾尖拖入再拉出、极端控制参数、缩放、回退旧弧形及自交检测。[六种外形](Docs/1.4/curves.png)与下方成品对照可核对尾根接缝及手柄隔离。 |
 | IO-1 | 通过 | v1、v2、单页与多页 v3 回读，校验素材摘要、分组、组员重复、样式跨字素、异常长度、未知版本、16 MiB 上限、升级前自动保存历史、独立拷贝与损坏文件保护。 |
 | UI-1 | 自动检查通过 | 深浅色，1240 × 800 和 1010 × 672 点，连续切页、编辑焦点、标记文本、复制粘贴、失效回调和减少动态效果。锁屏、输入法与实机限制见下文。 |
@@ -308,7 +315,7 @@
 ### 性能对照方法
 
 - 1.3 构建 5 使用改动前的本机源码测量，留有[文件摘要清单](Docs/1.4/data/1.3-source.sha256)。当时的对照程序将窗口基准入口加到临时副本，复用原有字体、图标和扩展，保留 1.3 原来的保存、读图、渲染和导出路径。
-- 两版都使用 Xcode Release 优化、arm64、整模块编译。仅在测试包中打开 DEBUG 条件以运行 [AppKit 窗口入口](Studio/DebugBookBenchmark.swift)。每个样本用新进程和独立项目库运行三次。窗口为深色、1240 × 800 点。未清空系统磁盘缓存。
+- 两版都使用 Xcode Release 优化、arm64、整模块编译。仅在测试包中打开 DEBUG 条件以运行 [AppKit 窗口入口](Studio/Debug/DebugBookBenchmark.swift)。每个样本用新进程和独立项目库运行三次。窗口为深色、1240 × 800 点。未清空系统磁盘缓存。
 - 从调用打开开始计时，等目标页、原始底图和画布窗口就绪，再调用 `displayIfNeeded()` 和 `CATransaction.flush()`。不计用户按键、屏幕扫描或过渡收尾。3 页往返 6 次，每轮 24 次切页。31 页通过缩略图带跟随当前页滚到底再逐页返回，每轮 60 次。每次提交后间隔 100 毫秒。逐轮 P95 取升序第 23 或第 57 项。表内各列为三轮中位数。
 - 浏览峰值和导出结束时的进程累计峰值读取 `getrusage(RUSAGE_SELF).ru_maxrss`，按 1,048,576 字节折算 MiB。后者包含浏览、保存和导出阶段。导出以 100% 原画布、不加相框的 PNG 逐页编码，计时至临时目录整体提交，再另行核对全部成品数量和 3840 × 2160 尺寸。最后返回项目库并重读工程。
 - 纯色组为 3 张或 31 张内容不同的 PNG。照片组取本机 macOS 航拍预览目录按路径排序的前 31 张，源图为 214 × 130，等比铺满到 3840 × 2160。混合组使用同一组照片，增加对比度 12、饱和度 20、曝光 +0.2 EV 和居中的 750 × 460 遮挡，逐页交替使用模糊和马赛克。[常规样本标识与原始尺寸](Docs/1.4/data/fixtures.csv)保留了两组素材的文件标识。
@@ -570,9 +577,9 @@ unset MANGA_BENCH_SET MANGA_BENCH_PHOTOS MANGA_BENCH_SCENARIOS
 
 2026 年 12 月 31 日，漫格 1.5.1（构建 8）。本节更新文首关于开关和检查间隔的历史说明。基线为 `main` 的 `bc76294` 加上任务开始时的本地改动，包含当时未跟踪的更新模块。仅处理 A01，未进入 P05。
 
-- `Studio/SoftwareUpdate.swift` 按请求完成时间区分成功与失败。正式版或无公开正式版（HTTP 404）间隔 24 小时，网络或解析失败退避 1 小时。取两者剩余时间的较大值，防止手动检查失败缩短成功间隔。取消不计时，旧版孤立的 `lastAttempt` 不再阻塞检查。
+- `Studio/App/Updates/SoftwareUpdate.swift` 按请求完成时间区分成功与失败。正式版或无公开正式版（HTTP 404）间隔 24 小时，网络或解析失败退避 1 小时。取两者剩余时间的较大值，防止手动检查失败缩短成功间隔。取消不计时，旧版孤立的 `lastAttempt` 不再阻塞检查。
 - 下载链接须通过 HTTPS、GitHub 主机、仓库、标签及解码一次后的文件名检查。优先唯一通用包，其次唯一当前架构包，保留单一无架构标记的旧包。歧义或仅有其他架构时保留发布页。
-- `Studio/UpdateSettings.swift`、`Studio/Settings.swift`、`Studio/Studio.swift` 和 `Studio/App.swift` 移除开关草稿与保存时回写，将通知显示条件和打开设置的操作从父视图传入，保留更新对象订阅。帮助、源码、反馈和发布链接统一到漫格仓库，保留 GPL v3 和上游署名。
+- `Studio/App/Updates/UpdateSettings.swift`、`Studio/App/Settings.swift`、`Studio/Editor/Studio.swift` 和 `Studio/App/App.swift` 移除开关草稿与保存时回写，将通知显示条件和打开设置的操作从父视图传入，保留更新对象订阅。帮助、源码、反馈和发布链接统一到漫格仓库，保留 GPL v3 和上游署名。
 - `Tests/UpdateChecks.swift` 扩充离线回归，`README.md` 更新操作说明。无新增或移动 Swift 文件。已核对 Xcode 的 `Studio` 同步组和 `Scripts/test.sh` 中的源码通配规则，无需修改这两个构建入口。未改工程格式、渲染或导出代码。
 
 ### 更新专项对照
@@ -667,7 +674,7 @@ done
 
 ### 第 93 帧逐像素验收
 
-[FilmRenderer.swift](Studio/FilmRenderer.swift) 将变化区域扩展到与其相交的完整动态层，重复到边界稳定。对普通气泡按完整路径、尾巴、描边和所有联的文字墨迹计算固定边界，在进入绘制前设置相同的设备空间裁剪。框体淡入淡出和半透明显字形成的 Quartz 透明组因此在局部和冷绘制中使用相同范围。阴影、旧排版、装饰、逐行底条、图层不透明度不足和未栅格化静态带保留全画幅合成。画布与文字绘制继续共用原版 Renderer 和 TextLayout。
+[FilmRenderer.swift](Studio/Film/Rendering/FilmRenderer.swift) 将变化区域扩展到与其相交的完整动态层，重复到边界稳定。对普通气泡按完整路径、尾巴、描边和所有联的文字墨迹计算固定边界，在进入绘制前设置相同的设备空间裁剪。框体淡入淡出和半透明显字形成的 Quartz 透明组因此在局部和冷绘制中使用相同范围。阴影、旧排版、装饰、逐行底条、图层不透明度不足和未栅格化静态带保留全画幅合成。画布与文字绘制继续共用原版 Renderer 和 TextLayout。
 
 [FilmAdvancedChecks.swift](Tests/FilmAdvancedChecks.swift) 保留 PNG 全字节比较，增加原始 BGRA 逐行比较，跳过行末填充，任何通道差 1 就失败。常规单测固定使用可复现失败的首组。专项按固定次序使用 20 组不同的 `ink_seed`，包括 0、6.28、π 附近可表示值和分层错开的扰动值。保留透明与局部两条路径、逆向定位和示例页尾对照。[Checks.swift](Tests/Checks.swift) 提供独立入口。
 
@@ -683,13 +690,13 @@ done
 
 ### 预览与内存
 
-[PageResourceProvider.swift](Studio/PageResourceProvider.swift) 按实际长边区分视频代理，720p 时为 1280 像素，普通预览仍为 1600。代理与封面共享 64 MiB 预算，窗口背景另设 16 MiB、最多两张。预览专用的 48 MiB LRU 保留静态带和仍需的嵌图，离开当前镜头后释放可变合成面。首帧与后续镜头并行准备，请求优先于预取，长片接近转场时继续预取。拖动取消过期请求，播放时合并时钟更新。
+[PageResourceProvider.swift](Studio/Media/PageResourceProvider.swift) 按实际长边区分视频代理，720p 时为 1280 像素，普通预览仍为 1600。代理与封面共享 64 MiB 预算，窗口背景另设 16 MiB、最多两张。预览专用的 48 MiB LRU 保留静态带和仍需的嵌图，离开当前镜头后释放可变合成面。首帧与后续镜头并行准备，请求优先于预取，长片接近转场时继续预取。拖动取消过期请求，播放时合并时钟更新。
 
 实测 12 页缓存计费 47,923,200 字节（45.70 MiB），包含一张活动合成面，不含另计的代理缓存或正在解码的临时数据。16 页用例验证预算及淘汰，模拟内存压力清空缓存，解除后恢复。60 次连续定位后末帧与独立渲染相同，重置后预览对象弱引用清空。
 
 ### 音频对照
 
-[FilmAudio.swift](Studio/FilmAudio.swift)、[FilmPlayback.swift](Studio/FilmPlayback.swift) 和 [FilmSyncView.swift](Studio/FilmSyncView.swift) 共用工作台音频引擎与播放节点。首块由 16,384 降至 2,048 个采样帧，播放后继续分块补充。解码器按最近使用顺序保留至多 4 个，配乐与对白独立维护转换状态。校准时从同一批 PCM 计算峰值，16 MiB 内的短句保留采样，长录音流式读取。
+[FilmAudio.swift](Studio/Film/Rendering/FilmAudio.swift)、[FilmPlayback.swift](Studio/Film/Rendering/FilmPlayback.swift) 和 [FilmSyncView.swift](Studio/Film/Recording/FilmSyncView.swift) 共用工作台音频引擎与播放节点。首块由 16,384 降至 2,048 个采样帧，播放后继续分块补充。解码器按最近使用顺序保留至多 4 个，配乐与对白独立维护转换状态。校准时从同一批 PCM 计算峰值，16 MiB 内的短句保留采样，长录音流式读取。
 
 | 本机调度时间（ms，中位数 / P95） | 改前 | 改后 |
 | --- | ---: | ---: |
@@ -778,11 +785,11 @@ done
 
 ### 方案与实现
 
-- [Canvas.swift](Studio/Canvas.swift) 沿用现有 CanvasGuides 和正文绘制。只截取视口会在平移或缩小时露出缺口，所以手势开始时用现有 Renderer 和可用的底图缓存生成一张整页预览，长边最多 3072 像素。预览放在独立图层上，持续输入只改位置和仿射变换，关闭隐式动画。选框、尾尖、分格提示等在独立覆盖层跟随。超出覆盖层留边或倍率变化较大时单独更新覆盖层，不重建页面。
+- [Canvas.swift](Studio/Editor/Canvas/Canvas.swift) 沿用现有 CanvasGuides 和正文绘制。只截取视口会在平移或缩小时露出缺口，所以手势开始时用现有 Renderer 和可用的底图缓存生成一张整页预览，长边最多 3072 像素。预览放在独立图层上，持续输入只改位置和仿射变换，关闭隐式动画。选框、尾尖、分格提示等在独立覆盖层跟随。超出覆盖层留边或倍率变化较大时单独更新覆盖层，不重建页面。
 - 结束捏合、惯性停止或抓手松开立即撤下临时层。没有明确结束信号时，在最后一次输入约 60 ms 后于覆盖层下准备普通画面，约 100 ms 揭示。继续操作会取消旧任务。最终静态绘制沿用可见区裁剪及原有 5400 像素底图缓存上限。视频、编辑文字、资源加载、原图对照等不适合冻结的情况走原绘制路径。
-- [CanvasInput.swift](Studio/CanvasInput.swift) 和 [CanvasGestures.swift](Studio/CanvasGestures.swift) 接入捏合、滚轮、精确滚动及空格和移动工具拖动，保留分格滚轮编辑。取消抓手恢复原始位移和适应模式，失焦结束拖动。
-- [Studio.swift](Studio/Studio.swift)、[EditorView.swift](Studio/EditorView.swift) 和 [Shortcuts.swift](Studio/Shortcuts.swift) 仅让百分比标签订阅倍率。连续缩放每 60 ms 至多发布一次，结束补齐最终值。菜单、按钮和快捷键使用画布的实时倍率。
-- [DebugBubbleBenchmark.swift](Studio/DebugBubbleBenchmark.swift)、[bubble-benchmark.sh](Scripts/bubble-benchmark.sh) 和 [README.md](README.md) 增加独立视口基准和说明。[DebugTour.swift](Studio/DebugTour.swift) 增加播放视频时的视口检查。无新增或移动 Swift 文件，已核对 Xcode 的 Studio 同步组与命令行测试通配规则。
+- [CanvasInput.swift](Studio/Editor/Canvas/CanvasInput.swift) 和 [CanvasGestures.swift](Studio/Editor/Canvas/CanvasGestures.swift) 接入捏合、滚轮、精确滚动及空格和移动工具拖动，保留分格滚轮编辑。取消抓手恢复原始位移和适应模式，失焦结束拖动。
+- [Studio.swift](Studio/Editor/Studio.swift)、[EditorView.swift](Studio/Editor/EditorView.swift) 和 [Shortcuts.swift](Studio/App/Shortcuts.swift) 仅让百分比标签订阅倍率。连续缩放每 60 ms 至多发布一次，结束补齐最终值。菜单、按钮和快捷键使用画布的实时倍率。
+- [DebugBubbleBenchmark.swift](Studio/Debug/DebugBubbleBenchmark.swift)、[bubble-benchmark.sh](Scripts/bubble-benchmark.sh) 和 [README.md](README.md) 增加独立视口基准和说明。[DebugTour.swift](Studio/Debug/DebugTour.swift) 增加播放视频时的视口检查。无新增或移动 Swift 文件，已核对 Xcode 的 Studio 同步组与命令行测试通配规则。
 
 ### 视口专项
 
@@ -929,7 +936,7 @@ Debug、Release、`Scripts/test.sh -O` 及合并节所列 12 组 UI 全部通过
 2027-01-01，Apple M5、16 GB、macOS 27.2。先测同一画面持续提交给硬件编码器，H.264 的 1,800 帧折算耗时仍约 23.7 秒。单靠解除轮询不足以到达 20 秒。最终方案保持 30 fps 连续时间戳，未启用稀疏 PTS。
 
 - FilmExport 和 MovieExport 共用 `requestMediaDataWhenReady` 事件队列。视频在渲染前取得额度，含渲染中、排队和正在追加的画面合计最多三帧。音轨独立供给。Metal 完成回调确认后才允许复用 Quartz 表面。单页视频复用相同源帧缓冲，剪切、变速和分块倒放的声音直接送入同一个 MP4 写入器，不再写中间 MP4 或 M4A。
-- 本地支持 H.264 和 HEVC。新增 [FilmHoldEncoder.swift](Studio/FilmHoldEncoder.swift)，在兼容的单参考图像布局上使用系统压缩器和无运动预测的静止帧。本机先用纹理测试图解码比对 Y、UV 两平面。参数结构、图像自检、码率预算不符合预期时回退逐帧编码。平台版保留 H.264 与 60 帧关键帧间隔，不走本地静止帧优化。已在 Xcode Debug、Release 两架构 Swift 文件清单和 CLI 通配构建中核对新增文件。
+- 本地支持 H.264 和 HEVC。新增 [FilmHoldEncoder.swift](Studio/Film/Export/FilmHoldEncoder.swift)，在兼容的单参考图像布局上使用系统压缩器和无运动预测的静止帧。本机先用纹理测试图解码比对 Y、UV 两平面。参数结构、图像自检、码率预算不符合预期时回退逐帧编码。平台版保留 H.264 与 60 帧关键帧间隔，不走本地静止帧优化。已在 Xcode Debug、Release 两架构 Swift 文件清单和 CLI 通配构建中核对新增文件。
 - 同一 60 秒、12 张独立 4K 图片、48 句、8 Mb/s 目标、配乐样本，每版 5 轮。修改前没有 HEVC。时间为中位数 / 最近秩 P95，单位秒。每轮确认为 Metal、硬件编码、1,800 帧和 663 次画面合成。
 
 | 编码 | 改前 | 改后 | 队列等待中位数，改前 → 改后 |
@@ -948,7 +955,7 @@ Debug、Release、`Scripts/test.sh -O`、12 组 UI 和用本机已有 OpenCV 环
 
 2027-01-01，Apple M5、16 GB、macOS 27.2。改前取 `79bead9`，改后用相同照片和选页顺序。每版各 3 个独立优化进程，表内中位数 / 最近秩 P95（3 轮对应最大值）。
 
-- [BatchExport.swift](Studio/BatchExport.swift) 与 [CreatorExport.swift](Studio/CreatorExport.swift) 按输出尺寸和可用处理器限制并发，普通静态最多 4 路、4K 两路、超大页和视频串行。按原序生成文件名，所有页完成后才发布，失败或取消删除临时目录。单页 ImageIO 直接写临时 URL。批量滤镜写入受限内存的 Core Image 位图目标，避免累计大量可回收图像。
+- [BatchExport.swift](Studio/Export/BatchExport.swift) 与 [CreatorExport.swift](Studio/Export/Platforms/CreatorExport.swift) 按输出尺寸和可用处理器限制并发，普通静态最多 4 路、4K 两路、超大页和视频串行。按原序生成文件名，所有页完成后才发布，失败或取消删除临时目录。单页 ImageIO 直接写临时 URL。批量滤镜写入受限内存的 Core Image 位图目标，避免累计大量可回收图像。
 - 条漫 PNG 与 WebP 逐行写出。分块时重新设置局部坐标的早期实现出现最大 4/255 的差异，现用按需分页的匿名映射保留整幅设备坐标和原变换，只触碰当前绘制带及边缘。PNG 使用 macOS SDK 自带 zlib，WebP 直接从 BGRA 缓冲组装 VP8L，不再复制完整通道流。JPEG 仍用 ImageIO。缩略预览按目标尺寸复用源图。
 - 复用活跃资源前校验路径、长度、修改时间与原图状态。原图版本不匹配时重新读取。封面按前 3 页内容做精确比较，匹配时复用已存封面。自动保存只跳过此前版本中未修改且非当前页的引用，仍检查变化页、当前页和声音。手动保存、打开与导出保留资源检查。保存提示延迟 150 ms 显示，消除短事务无效重绘。
 
@@ -991,7 +998,7 @@ Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = com
 
 三次最终复测的音频时钟推进 480256、479744、480256 个采样，符合 30 fps 显示时钟的采样粒度。预热时能看到波形和卡片计数，计时开始后单独清零。测试覆盖固定内容播放时的无效重算，跨镜头自动换页的必要选中态更新不计入此指标。
 
-回归中发现单气泡移动的首步被吸附在原位，打开撤销分组却额外刷新了画布。首轮及随后 4 对交替试验，16 气泡的移动操作底图重绘均由 1 次变成 2 次。逐步插桩显示前两步横移 0 和 22.67，累计重绘 1、2。撤销菜单改为观察操作名，画布读的瞬时快照脱离观察，前两步为 0、1。增加 `Studio/DebugBubbleBenchmark.swift` 断言和撤销菜单、取消测试。以下画布表用修正后的新一组数据。
+回归中发现单气泡移动的首步被吸附在原位，打开撤销分组却额外刷新了画布。首轮及随后 4 对交替试验，16 气泡的移动操作底图重绘均由 1 次变成 2 次。逐步插桩显示前两步横移 0 和 22.67，累计重绘 1、2。撤销菜单改为观察操作名，画布读的瞬时快照脱离观察，前两步为 0、1。增加 `Studio/Debug/DebugBubbleBenchmark.swift` 断言和撤销菜单、取消测试。以下画布表用修正后的新一组数据。
 
 | 影片基准（中位数 / P95） | 改前 | 改后 |
 | --- | ---: | ---: |
@@ -1157,7 +1164,7 @@ Xcode 应用目标在 Swift 5 语言模式启用 `SWIFT_STRICT_CONCURRENCY = com
 
 通过 `Scripts/build.sh Debug`、`Scripts/build.sh Release` 与 `SBE_LEGACY_ROOT=<旧版根目录> Scripts/test.sh -O`。原生编译无警告，Qt 重开 31 份兼容归档，按预期拒绝两份 v3，独立核验 160 帧顺序。窗口执行 `Scripts/ui-test.sh` 默认、`--input`、`--navigation`、`--updates`、`--recovery`，以及 `--workflow`、`--polish`、`--film`、`--shapes` 常规和追加 `--reduced`。另在常规和减少动态效果下各执行 `MANGA_MOTION=1 Scripts/ui-test.sh --film`，实点运镜模式，验证弹入、高亮、音效和波形、折叠、播放、锚点撤销重做与落库。合计 15 组通过。首帧 `python3 Tests/startup.py` 各 3 轮共 15 次，265.08 / 561.12 → 264.74 / 570.08 ms。
 
-新增 Studio/FilmMotion.swift、Studio/FilmMotionControls.swift、Tests/FilmMotionChecks.swift，修改 Studio/ 下的 DebugFilm、FilmAudio、FilmDraft、FilmExport、FilmHoldEncoder、FilmInspector、FilmMetal、FilmRenderer、FilmSheets、FilmTimeline、FilmTiming、FilmView、FilmVoiceActions、FilmWorkspace、Lettering、Renderer、TextLayout 及 Tests/Checks.swift、Tests/FilmBench.swift、README.md。工程通过同步目录收录新源文件，Debug arm64 和 Release arm64、x86_64 的 SwiftFileList 均已核对。命令行源文件通配符同步生效。
+新增 Studio/Film/Rendering/FilmMotion.swift、Studio/Film/Rendering/FilmMotionControls.swift、Tests/FilmMotionChecks.swift，修改 Studio/ 下的 DebugFilm、FilmAudio、FilmDraft、FilmExport、FilmHoldEncoder、FilmInspector、FilmMetal、FilmRenderer、FilmSheets、FilmTimeline、FilmTiming、FilmView、FilmVoiceActions、FilmWorkspace、Lettering、Renderer、TextLayout 及 Tests/Checks.swift、Tests/FilmBench.swift、README.md。工程通过同步目录收录新源文件，Debug arm64 和 Release arm64、x86_64 的 SwiftFileList 均已核对。命令行源文件通配符同步生效。
 
 未在 Intel、macOS 15 真机、无 Metal 设备及真实平台上传环境验证。60 秒和 10 分钟吞吐量对应分格运镜样稿，未用它们推断每帧均变化的连续推拉也有同等吞吐量。独立工程抽帧覆盖了连续推拉与混合转场。极端放大受原图和合成面像素数限制。
 
