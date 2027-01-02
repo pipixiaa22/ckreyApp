@@ -92,12 +92,15 @@ enum MediaImport {
         return SourceImage(image: image, movie: meta, pixelSize: pixels)
     }
     // Legacy containers that AVFoundation can't read are converted once, locally.
-    static func convert(_ input: URL, to output: URL) throws {
+    static var transcoder: String? {
         let candidates = [
             Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path,
             "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg",
         ].compactMap { $0 }
-        guard let program = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+    static func convert(_ input: URL, to output: URL) throws {
+        guard let program = transcoder else {
             throw StudioError("系统不能解码此视频。导入旧格式需要本机 FFmpeg。")
         }
         let p = Process()

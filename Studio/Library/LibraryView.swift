@@ -609,6 +609,14 @@ private struct ProjectCard: View, Equatable {
         }
         Divider()
         Button("版本历史…") { studio.sheet = .history(item) }
+        Menu("项目存储") {
+            Button("查看用量与优化…") { studio.showSettings(.projects, storageTarget: item) }
+            Toggle("保持活跃，跳过优化", isOn: Binding(
+                get: { studio.storage.options.pinned.contains(item.id) },
+                set: { keep in
+                    if keep != studio.storage.options.pinned.contains(item.id) { studio.storage.togglePin(item.id) }
+                }))
+        }
         Button("导出工程文件…") { studio.exportProject(item) }
         Divider()
         Button("删除项目…", role: .destructive) {

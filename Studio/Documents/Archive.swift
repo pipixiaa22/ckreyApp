@@ -76,19 +76,59 @@ struct Portable {
 
     func write(_ url: URL, from store: AssetStore) throws {
         guard publication.refs.count < 4096 else { throw StudioError("工程素材过多，请分批导出页面。") }
-        let meta: [String: Any] = [
-            "name": name, "document": try JSONSerialization.jsonObject(with: publication.encoded()),
-        ]
-        let json = try JSONSerialization.data(withJSONObject: meta, options: .sortedKeys)
-        guard json.count <= Self.maxManifest else { throw StudioError("工程描述文件过大") }
         try atomicOutput(url) { tmp in
             let zip = try ZIPWriter(tmp)
-            try zip.add("project.json", data: json)
+            var images = [AssetRef: AssetRef]()
+            var written = Set<AssetRef>()
             for ref in publication.refs.sorted(by: { $0.asset < $1.asset }) {
-                try zip.add("assets/" + ref.asset, file: store.url(ref))
+                try Task.checkCancellation()
+                let file = try store.url(ref)
+                if file.pathExtension == CompactPNG.suffix {
+                    let png = try CompactPNG.read(file).png(portable: true)
+                    let target = AssetRef(CompactPNG.name(png))
+                    images[ref] = target
+                    if written.insert(target).inserted { try zip.add("assets/" + target.asset, data: png) }
+                } else if written.insert(ref).inserted {
+                    try zip.add("assets/" + ref.asset, file: file)
+                }
             }
+            let book = publication.replacingImages(images)
+            guard book.refs == written else { throw StudioError("导出素材引用不完整") }
+            let meta: [String: Any] = [
+                "name": name, "document": try JSONSerialization.jsonObject(with: book.encoded()),
+            ]
+            let json = try JSONSerialization.data(withJSONObject: meta, options: .sortedKeys)
+            guard json.count <= Self.maxManifest else { throw StudioError("工程描述文件过大") }
+            try zip.add("project.json", data: json)
             try zip.close()
         }
+    }
+}
+
+private extension Publication {
+    // Never rewrite the live book or do a textual replacement in user dialogue.
+    func replacingImages(_ mapping: [AssetRef: AssetRef]) -> Self {
+        guard !mapping.isEmpty else { return self }
+        func replace(_ element: inout Element) {
+            guard let original = element.ref, let next = mapping[original] else { return }
+            if element.kind == .bubble { element.bubble.inset = next }
+            else if element.kind == .media { element.media.image = next }
+        }
+        var book = self
+        for i in pages.indices {
+            var art = pages[i].artwork
+            if var base = art.base { replace(&base); art.base = base }
+            if var right = art.dual?.right { replace(&right); art.dual?.right = right }
+            for j in art.layers.indices { replace(&art.layers[j]) }
+            if var page = art.page {
+                for j in page.panels.indices {
+                    if let ref = page.panels[j].image, let next = mapping[ref] { page.panels[j].image = next }
+                }
+                art.page = page
+            }
+            book.pages[i].artwork = art
+        }
+        return book
     }
 }
 
@@ -170,7 +210,12 @@ final class AssetStore: @unchecked Sendable {
     }
     func url(_ ref: AssetRef) throws -> URL {
         guard ref.valid else { throw StudioError("素材名称无效") }
-        return directory.appendingPathComponent(ref.asset)
+        let plain = directory.appendingPathComponent(ref.asset)
+        if ref.isImage && !FileManager.default.fileExists(atPath: plain.path) {
+            let compact = plain.appendingPathExtension(CompactPNG.suffix)
+            if FileManager.default.fileExists(atPath: compact.path) { return compact }
+        }
+        return plain
     }
     func ingest(ext: String, expected: AssetRef? = nil, length: Int64? = nil, next: () throws -> Data) throws
         -> AssetRef

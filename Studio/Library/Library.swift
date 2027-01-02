@@ -232,6 +232,20 @@ final class Library: @unchecked Sendable {
                 name TEXT NOT NULL,PRIMARY KEY(version,name));
             CREATE INDEX IF NOT EXISTS file_usage ON files(name);
             CREATE TABLE IF NOT EXISTS retired(name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS shared_previews(
+                version INTEGER PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+                source INTEGER NOT NULL REFERENCES versions(id), bytes INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS preview_source ON shared_previews(source);
+            CREATE TRIGGER IF NOT EXISTS keep_preview_on_delete BEFORE DELETE ON versions BEGIN
+                UPDATE versions SET thumbnail=OLD.thumbnail WHERE id IN
+                    (SELECT version FROM shared_previews WHERE source=OLD.id);
+                DELETE FROM shared_previews WHERE source=OLD.id OR version=OLD.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS keep_preview_on_update BEFORE UPDATE OF thumbnail ON versions BEGIN
+                UPDATE versions SET thumbnail=OLD.thumbnail WHERE id IN
+                    (SELECT version FROM shared_previews WHERE source=OLD.id);
+                DELETE FROM shared_previews WHERE source=OLD.id OR version=OLD.id;
+            END;
             CREATE TRIGGER IF NOT EXISTS track_retired AFTER DELETE ON files BEGIN
                 INSERT OR IGNORE INTO retired(name) VALUES(OLD.name);
             END;
@@ -315,18 +329,24 @@ final class Library: @unchecked Sendable {
             let paths = Dictionary(uniqueKeysWithValues: try folders(db).map { ($0.id, $0.path) })
             let projects = try db.rows("""
                 SELECT p.id,p.name,p.folder,COUNT(v.id),
-                    SUM(length(CAST(v.document AS BLOB)) + length(v.thumbnail))
-                FROM projects p JOIN versions v ON v.project=p.id GROUP BY p.id ORDER BY p.id
+                    SUM(length(CAST(v.document AS BLOB)) + length(v.thumbnail)),
+                    MAX(v.id), p.modified, COALESCE(SUM(s.bytes),0)
+                FROM projects p JOIN versions v ON v.project=p.id
+                LEFT JOIN shared_previews s ON v.id=s.version GROUP BY p.id ORDER BY p.id
                 """) { row in
                 StorageProject(id: row.string(0), name: row.string(1), folder: row.optionalInt(2).flatMap { paths[$0] },
-                               versions: Int(row.int(3)), records: row.int(4))
+                               versions: Int(row.int(3)), records: row.int(4), version: row.int(5),
+                               modified: row.double(6), saved: row.int(7))
             }
             try Task.checkCancellation()
             let refs = try db.rows("""
                 SELECT DISTINCT f.name,v.project FROM files f JOIN versions v ON f.version=v.id
                 ORDER BY f.name,v.project
                 """) { ($0.string(0), $0.string(1)) }
-            return StorageIndex(projects: projects, references: refs)
+            let current = try db.rows("""
+                SELECT DISTINCT name FROM files WHERE version IN (SELECT MAX(id) FROM versions GROUP BY project)
+                """) { $0.string(0) }
+            return StorageIndex(projects: projects, references: refs, current: Set(current))
         }
     }
 
@@ -405,9 +425,11 @@ final class Library: @unchecked Sendable {
                 guard ref.valid else { continue }
                 let used = try db.rows("SELECT 1 FROM files WHERE name=? LIMIT 1", [.string(name)]) { $0.int(0) }
                 if used.isEmpty {
-                    let path = try assets.url(ref)
-                    if FileManager.default.fileExists(atPath: path.path) {
-                        try FileManager.default.removeItem(at: path)
+                    let path = assets.directory.appendingPathComponent(name)
+                    let paths = ref.isImage ? [path, path.appendingPathExtension(CompactPNG.suffix)] : [path]
+                    for file in paths where FileManager.default.fileExists(atPath: file.path) {
+                        guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+                        try FileManager.default.removeItem(at: file)
                     }
                     if ref.isMovie {
                         try? FileManager.default.removeItem(
@@ -430,7 +452,7 @@ final class Library: @unchecked Sendable {
     }
     func previousCover(_ project: Project) throws -> Data? {
         try readers.rows(
-            "SELECT thumbnail FROM versions WHERE project=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1",
+            Self.coverSQL + " WHERE v.project=? AND (?=0 OR v.id=?) ORDER BY v.id DESC LIMIT 1",
             [.string(project.id), .int(project.version), .int(project.version)]
         ) { $0.data(0) }.first
     }
@@ -460,8 +482,12 @@ final class Library: @unchecked Sendable {
         thumbnails.setObject(image, forKey: thumbnailKey(version, modified), cost: image.bytesPerRow * image.height)
         return image
     }
+    private static let coverSQL = """
+        SELECT COALESCE(original.thumbnail,v.thumbnail) FROM versions v
+        LEFT JOIN shared_previews s ON s.version=v.id LEFT JOIN versions original ON original.id=s.source
+        """
     func thumbnail(_ version: Int64) throws -> Data {
-        try readers.rows("SELECT thumbnail FROM versions WHERE id=?", [.int(version)]) { $0.data(0) }.first ?? Data()
+        try readers.rows(Self.coverSQL + " WHERE v.id=?", [.int(version)]) { $0.data(0) }.first ?? Data()
     }
     func load(_ id: String, version: Int64? = nil) throws -> Publication {
         let data = try readers.rows(
@@ -682,7 +708,14 @@ extension Library {
         for name in names {
             try Task.checkCancellation()
             let ref = AssetRef(name)
-            _ = try store.put(assets.url(ref), expected: ref)
+            let original = try assets.url(ref)
+            if original.pathExtension == CompactPNG.suffix {
+                let target = store.directory.appendingPathComponent(original.lastPathComponent)
+                try fm.copyItem(at: original, to: target)
+                _ = try CompactPNG.read(target).png(portable: false)
+            } else {
+                _ = try store.put(original, expected: ref)
+            }
         }
         try Task.checkCancellation()
         let targetAssets = destination.appendingPathComponent("assets", isDirectory: true)
@@ -716,5 +749,66 @@ extension Library {
         } else {
             preferences.set(root.path, forKey: Self.locationKey)
         }
+    }
+}
+
+// MARK: Smart storage transactions
+
+extension Library {
+    /// Expensive encoding and verification happen before acquiring the writer.
+    /// Recheck every owner (including historical references) at publication.
+    func commitStorageChange(_ name: String, owners: [String: Double], change: () throws -> Void) throws {
+        try write { db in
+            let live = try db.rows("""
+                SELECT DISTINCT p.id,p.modified FROM files f JOIN versions v ON v.id=f.version
+                JOIN projects p ON p.id=v.project WHERE f.name=?
+                """, [.string(name)]) { ($0.string(0), $0.double(1)) }
+            guard !live.isEmpty, Dictionary(uniqueKeysWithValues: live) == owners else { throw CancellationError() }
+            try Task.checkCancellation()
+            try change()
+        }
+    }
+
+    /// Keep the newest copy inline. Before a source is replaced by auto-save
+    /// or pruned, the triggers restore its dependants within that transaction.
+    func sharePreviews(_ project: StorageProject, previewOnly: Bool) throws -> Int64 {
+        func scan(_ db: Database) throws -> Int64 {
+            let stamps = try db.rows("SELECT modified FROM projects WHERE id=?", [.string(project.id)]) { $0.double(0) }
+            guard stamps.first == project.modified else { throw CancellationError() }
+            let versions = try db.rows("""
+                SELECT v.id,COALESCE(original.thumbnail,v.thumbnail),s.source FROM versions v
+                LEFT JOIN shared_previews s ON s.version=v.id LEFT JOIN versions original ON original.id=s.source
+                WHERE v.project=? ORDER BY v.id DESC
+                """, [.string(project.id)]) { ($0.int(0), $0.data(1), $0.optionalInt(2)) }
+            var copies = [Data: Int64]()
+            var saved: Int64 = 0
+            for (version, image, oldSource) in versions where !image.isEmpty {
+                try Task.checkCancellation()
+                guard let source = copies[image] else { copies[image] = version; continue }
+                guard source != oldSource else { continue }
+                if oldSource == nil { saved += Int64(image.count) }
+                if !previewOnly {
+                    try db.run("UPDATE versions SET thumbnail=X'' WHERE id=?", [.int(version)])
+                    try db.run("INSERT INTO shared_previews(version,source,bytes) VALUES(?,?,?)",
+                               [.int(version), .int(source), .int(Int64(image.count))])
+                }
+            }
+            return saved
+        }
+        return try previewOnly ? readers.read(scan) : write(scan)
+    }
+
+    func compactPreviewPages() throws {
+        try writers.withLock {
+            try Task.checkCancellation()
+            guard let free = try writer.rows("PRAGMA freelist_count", [], { $0.int(0) }).first, free > 0 else { return }
+            let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0
+            let allocated = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            // VACUUM needs a complete temporary database. On a full disk the
+            // freed SQLite pages can be reused by future saves instead.
+            guard capacity > allocated * 3 + 64 * 1024 * 1024 else { return }
+            try writer.exec("VACUUM")
+        }
+        try checkpoint()
     }
 }

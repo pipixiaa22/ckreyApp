@@ -231,6 +231,10 @@ struct StudioRoot: View {
             .studioAnimation(StudioMotion.change, value: studio.busy != nil && (studio.navigation == nil || showNavigationProgress))
         }
         .frame(minWidth: 980, minHeight: 640)
+        .task(id: studio.library.root) {
+            guard !MangaStudioApp.isMeasuring, ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil else { return }
+            await studio.storage.monitor(studio)
+        }
         .overlay(alignment: .topTrailing) {
             if !MangaStudioApp.isMeasuring && ProcessInfo.processInfo.environment["MANGA_STUDIO_TEST_ROOT"] == nil {
                 UpdateNotice(

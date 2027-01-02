@@ -28,6 +28,8 @@ func check(_ condition: @autoclosure () throws -> Bool, _ hint: String = #functi
         }
         Lettering.registerFonts()
         try storageUsage(root)
+        try await smartStorage(root)
+        if CommandLine.arguments.contains("--storage-only") { return }
         try englishFitting()
         try await englishExport(root)
         if CommandLine.arguments.contains("--english-only") { return }

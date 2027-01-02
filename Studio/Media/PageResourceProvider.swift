@@ -337,7 +337,14 @@ struct PageResourceProvider: Sendable {
     /// navigation. Source pixels, not the transformed layer, determine cost.
     func warm(_ ref: AssetRef, background: CanvasBackground? = nil) async {
         guard !ref.isMovie, store.decoded.canPrefetch, !Task.isCancelled,
-            let url = try? store.url(ref), let key = try? ResourceKey(url, .editing),
+              let url = try? store.url(ref), let key = try? ResourceKey(url, .editing) else { return }
+        if url.pathExtension == CompactPNG.suffix {
+            if let source = try? await load(ref, .editing, cache: true, speculative: true), let background {
+                store.decoded.prepare(background, source: source)
+            }
+            return
+        }
+        guard
             store.decoded.cached(key) == nil, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = props[kCGImagePropertyPixelWidth] as? Int,

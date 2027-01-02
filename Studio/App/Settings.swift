@@ -181,7 +181,7 @@ struct StudioSettings: View {
 
     private var storage: some View {
         VStack(alignment: .leading, spacing: 18) {
-            StorageUsageView(library: studio.library).id(studio.library.root)
+            StorageUsageView(studio: studio, library: studio.library, storage: studio.storage).id(studio.library.root)
             Label("项目文件位置", systemImage: "folder").font(.headline)
             Text("新建项目、自动保存、素材和版本历史都保存在项目库中。成品图片和视频的保存位置在导出时单独设置。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

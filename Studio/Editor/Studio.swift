@@ -132,6 +132,7 @@ enum Destination: Equatable {
     }
     private(set) var shortcuts: Shortcuts
     private let preferences: UserDefaults
+    private(set) var storage: SmartStorage
     let updates: SoftwareUpdates
 
     // Effect layers have no display-name field in older projects. Keep the
@@ -432,6 +433,7 @@ enum Destination: Equatable {
 
     init(library: Library, preferences: UserDefaults = .standard, updates: SoftwareUpdates? = nil) {
         catalog = LibraryState(library)
+        storage = SmartStorage(library: library, preferences: preferences)
         self.preferences = preferences
         self.updates = updates ?? SoftwareUpdates(defaults: preferences)
         bubbleOrder = BubbleShapeOrder(preferences: preferences)
@@ -555,6 +557,7 @@ enum Destination: Equatable {
         open(item, preferredPage: page)
     }
     func finishShutdown() async -> Bool {
+        await storage.stop()
         await catalogTask?.value
         guard busy == nil else { return false }
         if hasPendingSave {
@@ -580,6 +583,7 @@ enum Destination: Equatable {
     }
     func perform<T: Sendable>(_ action: @escaping @Sendable (Library) throws -> T, done: @escaping (T) -> Void) {
         guard busy == nil, !editing, catalogTask == nil else { return }
+        storage.cancel()
         let lib = library
         let writer = Task.detached(priority: .userInitiated) {
             let value = try action(lib)
@@ -652,8 +656,9 @@ enum Destination: Equatable {
         if checkNow { updates.check(manual: true) } else { updates.showReview() }
     }
 
-    func showSettings(_ pane: SettingsPane = .projects) {
+    func showSettings(_ pane: SettingsPane = .projects, storageTarget: Project? = nil) {
         guard busy == nil, catalogTask == nil else { return }
+        storage.target = storageTarget
         player.stop()
         if showingFilm { filmSession?.player.pause() }
         canvas?.finishText()
@@ -689,6 +694,7 @@ enum Destination: Equatable {
             self.reset()
             self.project = nil
             self.library = target
+            self.storage = SmartStorage(library: target, preferences: self.preferences)
             self.publishCatalog(snapshot)
             self.readSession()
             self.search = ""
@@ -1119,6 +1125,7 @@ enum Destination: Equatable {
         zoomReadout.scale = 1
     }
     func home() async {
+        await storage.stop()
         guard busy == nil, editing, mayLeaveProject else { return }
         canvas?.focus()
         canvas?.finishText()
@@ -1154,6 +1161,7 @@ enum Destination: Equatable {
     }
     func newProject(_ mode: String = "blank") {
         guard readyToSwitch({ self.newProject(mode) }) else { return }
+        storage.cancel()
         reset()
         project = Project(
             name: mode == "manga" ? "竖屏漫画" : (mode == "collage" ? "照片拼图" : "未命名项目"), folder: currentFolder)
@@ -1163,6 +1171,7 @@ enum Destination: Equatable {
     func run<T: Sendable>(_ label: String, navigation: ProjectNavigation? = nil,
         work: @escaping @Sendable () async throws -> T, done: @escaping (T) -> Void) {
         guard self.navigation != .returning, catalogTask == nil else { return }
+        storage.cancel()
         let token = UUID()
         request = token
         job?.cancel()
@@ -1220,6 +1229,8 @@ enum Destination: Equatable {
         }
     }
     func enter(_ p: Project, _ document: Publication, _ bank: ResourceSet, preferredPage: UUID? = nil) {
+        storage.cancel()
+        if p.version > 0 { storage.opened(p.id) }
         reset()
         var item = p
         item.pageCount = document.pages.count

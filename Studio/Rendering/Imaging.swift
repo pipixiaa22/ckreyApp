@@ -124,7 +124,14 @@ enum Raster {
         try source(url, maximum: maximum).image
     }
     static func source(_ url: URL, maximum: Int? = nil) throws -> SourceImage {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        let input: CGImageSource?
+        if url.pathExtension == CompactPNG.suffix {
+            let png = try CompactPNG.read(url).png(portable: false)
+            input = CGImageSourceCreateWithData(png as CFData, nil)
+        } else {
+            input = CGImageSourceCreateWithURL(url as CFURL, nil)
+        }
+        guard let source = input,
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
             CGSize(width: w, height: h).safe

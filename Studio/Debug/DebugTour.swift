@@ -21,7 +21,7 @@
                 - 改善浅色模式下侧栏的滚动渐隐效果。
                 - 修复新建气泡后立即输入文字时可能出现的重影。
                 """)
-            return SoftwareUpdates(defaults: defaults, prepare: { _, _, report in
+            return SoftwareUpdates(defaults: defaults, installed: "1.5.6", prepare: { _, _, report in
                 report(.downloading(12_000_000, 43_832_797))
                 try await Task.sleep(for: .seconds(30))
                 throw StudioError("模拟下载超时")
@@ -413,6 +413,27 @@
                     try await capture("storage-expanded")
                     try await storageClick(report, x: 549, y: 507)
                     guard settings.attachedSheet == nil else { throw StudioError("未能关闭存储明细") }
+                    let originalProjects = try studio.library.list()
+                    @MainActor func usage() throws -> StorageReport {
+                        try StorageReport.measure(studio.library, bundle: root.appendingPathComponent("mock"),
+                                                  support: root, caches: root)
+                    }
+                    let originalStorage = try usage()
+                    try await storageClick(settings, x: 515, y: 389)
+                    for _ in 0..<800 where studio.storage.progress != nil { try await Task.sleep(for: .milliseconds(25)) }
+                    guard !studio.storage.message.isEmpty, studio.storage.progress == nil,
+                          try usage().documents == originalStorage.documents, try usage().saved == originalStorage.saved
+                    else { throw StudioError("空间预估应只读且返回结果") }
+                    try await capture("storage-estimate")
+                    studio.storage.start(studio, scope: .all)
+                    for _ in 0..<800 where studio.storage.progress != nil { try await Task.sleep(for: .milliseconds(25)) }
+                    let optimized = try usage()
+                    guard studio.storage.progress == nil, try studio.library.list() == originalProjects, !optimized.incomplete,
+                          optimized.saved > originalStorage.saved,
+                          optimized.saved - originalStorage.saved == originalStorage.documents - optimized.documents
+                    else { throw StudioError("智能存储未节省空间或改变了项目记录") }
+                    try await capture("storage-optimized")
+                    print("✓ 只读预估、智能存储与项目列表一致性", studio.storage.message)
                     studio.sheet = nil
                     // AppKit ignores terminate while the window still owns a sheet.
                     for _ in 0..<100 where window.attachedSheet != nil {

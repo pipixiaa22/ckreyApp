@@ -6,6 +6,10 @@ struct StorageProject: Identifiable, Sendable {
     let folder: String?
     let versions: Int
     let records: Int64
+    let version: Int64
+    let modified: Double
+    var saved: Int64
+    var compactImages = 0
     var owned: Int64 = 0
     var shared: Int64 = 0
     var translation: Int64 = 0
@@ -16,6 +20,7 @@ struct StorageProject: Identifiable, Sendable {
 struct StorageIndex {
     var projects: [StorageProject]
     let references: [(String, String)]
+    let current: Set<String>
 }
 
 /// Logical file lengths, not APFS allocation. Only count known locations:
@@ -29,6 +34,7 @@ struct StorageReport: Sendable {
     let extras: Int64
     let incomplete: Bool
     var other: Int64 { databaseOther + unassigned + extras }
+    var saved: Int64 { projects.reduce(0) { $0 + $1.saved } }
     var total: Int64 { app + documents + other }
 
     static func measure(_ library: Library, bundle: URL = Bundle.main.bundleURL,
@@ -75,12 +81,24 @@ struct StorageReport: Sendable {
             try Task.checkCancellation()
             let owners = refs.compactMap { byID[$0.1] }
             guard !owners.isEmpty else { continue }
-            let file = assets.removeValue(forKey: name)
+            var file = assets.removeValue(forKey: name)
+            let compact = name + "." + CompactPNG.suffix
+            var saved: Int64 = 0
+            if file == nil, let size = assets.removeValue(forKey: compact) {
+                file = size
+                if let length = try? CompactPNG.originalSize(library.assets.directory.appendingPathComponent(compact)),
+                   length > size { saved = length - size } else { incomplete = true }
+            }
             let size = (file ?? 0) + (transcodes.removeValue(forKey: name + ".mp4") ?? 0)
             // SQL orders the distinct owners by ID. Assign the remaining bytes
             // deterministically so displayed project totals add up exactly.
             let (part, rest) = size.quotientAndRemainder(dividingBy: Int64(owners.count))
             for (n, owner) in owners.enumerated() {
+                if saved > 0 {
+                    let (portion, remainder) = saved.quotientAndRemainder(dividingBy: Int64(owners.count))
+                    projects[owner].saved += portion + (Int64(n) < remainder ? 1 : 0)
+                    projects[owner].compactImages += 1
+                }
                 if file == nil { projects[owner].missing += 1; incomplete = true }
                 if owners.count == 1 { projects[owner].owned += size }
                 else { projects[owner].shared += part + (Int64(n) < rest ? 1 : 0) }

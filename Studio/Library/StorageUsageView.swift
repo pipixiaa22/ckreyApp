@@ -5,14 +5,98 @@ private func sizeText(_ value: Int64) -> String {
 }
 
 struct StorageUsageView: View {
+    let studio: Studio
     let library: Library
+    @Bindable var storage: SmartStorage
     @State private var report: StorageReport?
     @State private var revision = 0
     @State private var refreshing = false
     @State private var failure = ""
     @State private var details = false
+    @State private var confirm = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            usage
+            optimization
+        }
+        .onChange(of: storage.revision) { _, _ in revision &+= 1 }
+        .alert("优化项目素材？", isPresented: $confirm) {
+            Button("取消", role: .cancel) {}
+            Button("开始优化") { storage.start(studio, scope: scope) }
+        } message: {
+            Text("本次会立即处理\(storage.target == nil ? "当前库" : "所选项目")，跳过正在编辑、保持活跃或受其他项目保护的素材。原图像素和历史版本保留。压缩后的项目库需使用漫格 1.5.7 或更新版本，旧版请使用导出的 .sbe 工程。")
+        }
+    }
+
+    private var scope: StorageRules.Scope {
+        storage.target.map { .project($0.id) } ?? .all
+    }
+
+    private var pinned: Bool {
+        storage.target.map { storage.options.pinned.contains($0.id) } ?? false
+    }
+
+    private var optimization: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("智能存储", systemImage: "externaldrive.badge.checkmark").font(.headline)
+                Spacer()
+                if let report, report.saved > 0 {
+                    Text("已节省 " + sizeText(report.saved)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            if let target = storage.target {
+                HStack {
+                    Text(target.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if let item = report?.projects.first(where: { $0.id == target.id }) {
+                        Text(sizeText(item.total)).monospacedDigit()
+                    }
+                    Button("查看全库") { storage.target = nil }.disabled(storage.progress != nil)
+                }
+                Toggle("保持活跃，跳过优化", isOn: Binding(
+                    get: { storage.options.pinned.contains(target.id) },
+                    set: { keep in
+                        if keep != storage.options.pinned.contains(target.id) { storage.togglePin(target.id) }
+                    }))
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("自动优化闲置项目")
+                    Spacer()
+                    Picker("闲置天数", selection: $storage.options.days) {
+                        ForEach([7, 14, 30, 60, 90], id: \.self) { Text("\($0) 天").tag($0) }
+                    }.labelsHidden().frame(width: 90)
+                    Toggle("自动优化闲置项目", isOn: $storage.options.automatic).labelsHidden().toggleStyle(.switch)
+                }
+                Toggle("无损压缩历史素材，合并重复预览", isOn: $storage.options.history)
+                Toggle("清理闲置至少 30 天的可重建视频转码缓存", isOn: $storage.options.caches)
+            }.disabled(storage.progress != nil)
+            Text("选项立即生效。按上次打开或修改时间判断闲置。自动优化仅在项目库运行，手动优化不受图片闲置天数限制。压缩后请用 1.5.7 或更新版打开库。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack(spacing: 10) {
+                if let progress = storage.progress {
+                    ProgressView(value: progress).frame(maxWidth: .infinity)
+                    Text(progress.formatted(.percent)).monospacedDigit()
+                    Button("停止") { storage.cancel() }
+                } else {
+                    Spacer()
+                    Button("预估空间") { storage.start(studio, scope: scope, previewOnly: true) }
+                        .disabled(pinned)
+                    Button(storage.target == nil ? "立即优化全库…" : "优化此项目…") { confirm = true }
+                        .studioButtons(.borderedProminent)
+                        .disabled(pinned)
+                }
+            }
+            if !storage.message.isEmpty {
+                Text(storage.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+        }.studioPanel(padding: 15)
+    }
+
+    private var usage: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("总占用", systemImage: "internaldrive").font(.headline)
@@ -172,6 +256,10 @@ private struct StorageDetails: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help(item.name + " · 点击查看用量构成")
             if open {
+                if item.saved > 0 {
+                    Text("已优化 \(item.compactImages) 张图片 · 合计节省 \(sizeText(item.saved))")
+                        .font(.callout).foregroundStyle(.secondary).padding(.leading, 19)
+                }
                 HStack(spacing: 20) {
                     value("独占素材", item.owned)
                     value("共享分摊", item.shared)
